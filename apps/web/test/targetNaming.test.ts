@@ -9,7 +9,7 @@ describe("targeted Nanopore biological target naming", () => {
     });
   });
 
-  it("rejects coordinates that are not complete CDS codons", () => {
-    expect(() => aminoAcidTargetLabel("GCTGCT", 1, 2)).toThrow(/complete CDS codon/);
+  it("rejects coordinates that are not complete codon in the coding sequences", () => {
+    expect(() => aminoAcidTargetLabel("GCTGCT", 1, 2)).toThrow(/complete codon in the coding sequence/);
   });
 });

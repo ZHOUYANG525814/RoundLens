@@ -123,7 +123,7 @@ export function CountHistogram({ countsByRound, roundNames }: Props) {
       {histos.map((h) => (
         <div key={h.round}>
           <div className="mb-2 flex items-baseline justify-between text-xs">
-            <span className="font-medium">{h.round}</span>
+            <span translate="no" className="font-medium">{h.round}</span>
             <span className="font-mono text-muted-foreground">
               N = {h.totalPeptides.toLocaleString()} ·{" "}
               μ(log₁₀) = {h.meanLog.toFixed(2)} ·{" "}

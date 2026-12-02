@@ -18,15 +18,15 @@ registerWorkerInitializer("cdna-display", initializeCdnaWorker);
 export const cdnaDisplayTool: Tool = {
   id: "cdna-display",
   name: "RoundLens",
-  shortName: "NGS",
+  shortName: "Next-generation sequencing (NGS)",
   description:
-    "Demultiplex + enrichment of cDNA/mRNA-display NGS selection rounds, streamed in-browser.",
+    "Count peptides and compare their enrichment across selection rounds using short sequencing reads.",
   icon: Dna,
   steps: [
-    { id: "inputs", label: "Inputs", blurb: "Rounds + FASTQs", Component: SourcesStep },
-    { id: "design", label: "Design", blurb: "Reference + primers + CDS", Component: ConfigureStep },
+    { id: "inputs", label: "Inputs", blurb: "Rounds and read files", Component: SourcesStep },
+    { id: "design", label: "Design", blurb: "Primers and coding sequence", Component: ConfigureStep },
     { id: "analyze", label: "Analyze", blurb: "Review + run", Component: RunStep },
-    { id: "results", label: "Results", blurb: "Enrichment + QC", Component: ResultsStep },
+    { id: "results", label: "Results", blurb: "Enrichment and quality checks", Component: ResultsStep },
   ],
   useCurrentStep: () => useRunStore((s) => s.currentStep),
   useSetStep: () => useRunStore((s) => s.setStep),

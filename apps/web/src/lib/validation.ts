@@ -55,11 +55,20 @@ export function validateRoundName(value: string): string | null {
 
 // --- DNA -----------------------------------------------------------------
 
-export function sanitizeDna(input: string, maxLength: number): string {
+export function sanitizeDna(input: string, maxLength = input.length): string {
   return input
     .toUpperCase()
     .replace(/[^ACGTN]/g, "")
     .slice(0, maxLength);
+}
+
+export const SINGLE_REFERENCE_ERROR = "Enter one reference sequence. A FASTA input must contain a single record.";
+
+/** A reference is one sequence, with an optional leading FASTA description.
+ * Returning null keeps a second record from silently extending the amplicon. */
+export function parseReferenceInput(text: string): string | null {
+  const bases = text.trimStart().replace(/^>[^\r\n]*/, "");
+  return bases.includes(">") ? null : sanitizeDna(bases);
 }
 
 export function validatePrimer(
@@ -68,10 +77,10 @@ export function validatePrimer(
 ): string | null {
   if (primer.length === 0) return `${kind} primer is required.`;
   if (primer.length < LIMITS.PRIMER_MIN) {
-    return `${kind} primer too short (need ≥ ${LIMITS.PRIMER_MIN} bp).`;
+    return `${kind} primer too short (need ≥ ${LIMITS.PRIMER_MIN} bases).`;
   }
   if (primer.length > LIMITS.PRIMER_MAX) {
-    return `${kind} primer too long (max ${LIMITS.PRIMER_MAX} bp).`;
+    return `${kind} primer too long (max ${LIMITS.PRIMER_MAX} bases).`;
   }
   if (!/^[ACGTN]+$/.test(primer)) {
     return `${kind} primer contains non-ACGTN characters.`;
@@ -82,10 +91,10 @@ export function validatePrimer(
 export function validateReference(sequence: string): string | null {
   if (sequence.length === 0) return "Reference sequence is required.";
   if (sequence.length < LIMITS.REFERENCE_MIN) {
-    return `Reference too short (need ≥ ${LIMITS.REFERENCE_MIN} bp).`;
+    return `Reference too short (need ≥ ${LIMITS.REFERENCE_MIN} bases).`;
   }
   if (sequence.length > LIMITS.REFERENCE_MAX) {
-    return `Reference too long (max ${LIMITS.REFERENCE_MAX} bp).`;
+    return `Reference too long (max ${LIMITS.REFERENCE_MAX} bases).`;
   }
   if (!/^[ACGTN]+$/.test(sequence)) {
     return "Reference contains non-ACGTN characters.";
@@ -100,11 +109,11 @@ export function validateCdsOffset(
   which: "Start" | "End",
 ): string | null {
   if (value == null || Number.isNaN(value)) {
-    return `CDS ${which} is required.`;
+    return `Coding sequence ${which.toLowerCase()} is required.`;
   }
-  if (!Number.isInteger(value)) return `CDS ${which} must be an integer.`;
+  if (!Number.isInteger(value)) return `Coding sequence ${which.toLowerCase()} must be an integer.`;
   if (value < LIMITS.CDS_OFFSET_MIN || value > LIMITS.CDS_OFFSET_MAX) {
-    return `CDS ${which} out of range (${LIMITS.CDS_OFFSET_MIN} to ${LIMITS.CDS_OFFSET_MAX}).`;
+    return `Coding sequence ${which.toLowerCase()} is out of range (${LIMITS.CDS_OFFSET_MIN} to ${LIMITS.CDS_OFFSET_MAX}).`;
   }
   return null;
 }
@@ -117,10 +126,10 @@ export function validateCdsPair(
   if (startError) return startError;
   const endError = validateCdsOffset(end, "End");
   if (endError) return endError;
-  if (end! < start!) return "CDS End must be ≥ Start.";
+  if (end! < start!) return "Coding sequence end must be ≥ start.";
   const length = end! - start! + 1;
   if (length % 3 !== 0) {
-    return `CDS length (${length}) must be a multiple of 3.`;
+    return `Coding sequence length (${length} bases) must be a multiple of 3.`;
   }
   return null;
 }

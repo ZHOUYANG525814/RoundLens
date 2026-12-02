@@ -1,10 +1,12 @@
 import { create } from "zustand";
+import { sourceChecks, PENDING_SOURCE_MESSAGE, type SourceChecks } from "../lib/sourceChecks";
+import { reachableStep, WORKFLOW_STEPS } from "../lib/workflowNavigation";
 import { normalizeReference, resolveTargetSites, type TargetedQcSettings } from "@cdna/core";
 import type { DriveFileRef, PipelineProgressMsg } from "../worker/types";
 import { NANOPORE_INPUT_LIMITS, validateNanoporeDriveFile, validateNanoporeLocalFile } from "../tools/nanopore-targeted/inputValidation";
 import { validateProjectName } from "../lib/validation";
 
-export const TARGETED_NANOPORE_STEPS = ["inputs", "design", "analyze", "results"] as const;
+export const TARGETED_NANOPORE_STEPS = WORKFLOW_STEPS;
 export type TargetedNanoporeStepId = (typeof TARGETED_NANOPORE_STEPS)[number];
 
 export interface TargetedSourceFile {
@@ -65,7 +67,7 @@ export interface TargetedLockedConfigImport {
   rounds: Array<{ round: number; expectedFileNames: string[] }>;
 }
 
-interface TargetedNanoporeState {
+interface TargetedNanoporeState extends SourceChecks {
   currentStep: TargetedNanoporeStepId;
   setStep: (step: TargetedNanoporeStepId) => void;
   goNext: () => void;
@@ -175,16 +177,26 @@ function renumber(rounds: TargetedRoundForm[]): TargetedRoundForm[] {
   return rounds.map((item, round) => ({ ...item, round }));
 }
 
+function reachableTargetedStep(state: TargetedNanoporeState, step: TargetedNanoporeStepId) {
+  return reachableStep(step, () => targetedSourceErrors(state).length === 0,
+    () => targetedDesignErrors(state).length === 0, state.runState.status === "done" && state.runState.outcome != null);
+}
+
 export const useTargetedNanoporeStore = create<TargetedNanoporeState>((set, get) => ({
+  ...sourceChecks(set, get),
   currentStep: "inputs",
-  setStep: (currentStep) => set({ currentStep }),
+  setStep: (step) => {
+    const state = get();
+    if (state.runState.status === "running" || !TARGETED_NANOPORE_STEPS.includes(step)) return;
+    set({ currentStep: reachableTargetedStep(state, step) });
+  },
   goNext: () => {
     const i = TARGETED_NANOPORE_STEPS.indexOf(get().currentStep);
-    if (i < TARGETED_NANOPORE_STEPS.length - 1) set({ currentStep: TARGETED_NANOPORE_STEPS[i + 1]! });
+    if (i < TARGETED_NANOPORE_STEPS.length - 1) get().setStep(TARGETED_NANOPORE_STEPS[i + 1]!);
   },
   goPrev: () => {
     const i = TARGETED_NANOPORE_STEPS.indexOf(get().currentStep);
-    if (i > 0) set({ currentStep: TARGETED_NANOPORE_STEPS[i - 1]! });
+    if (i > 0) get().setStep(TARGETED_NANOPORE_STEPS[i - 1]!);
   },
   projectName: "",
   setProjectName: (projectName) => set({ projectName, qcLocked: false, runState: emptyRunState() }),
@@ -193,7 +205,10 @@ export const useTargetedNanoporeStore = create<TargetedNanoporeState>((set, get)
     if (get().rounds.length >= NANOPORE_INPUT_LIMITS.maxRounds) return;
     set({ rounds: [...get().rounds, makeRound(get().rounds.length)], qcLocked: false, runState: emptyRunState() });
   },
-  removeRound: (id) => set({ rounds: renumber(get().rounds.filter((r) => r.id !== id)), qcLocked: false, runState: emptyRunState() }),
+  removeRound: (id) => {
+    if (get().rounds.length <= 2 || get().rounds[0]?.id === id) return;
+    set({ rounds: renumber(get().rounds.filter((r) => r.id !== id)), qcLocked: false, runState: emptyRunState() });
+  },
   addLocalFiles: (roundId, files) => set({
     rounds: get().rounds.map((r) => r.id === roundId ? {
       ...r,
@@ -269,6 +284,7 @@ export const useTargetedNanoporeStore = create<TargetedNanoporeState>((set, get)
     },
   }),
   loadLockedConfig: (config) => set({
+    pendingSourceChecks: [],
     currentStep: "inputs",
     projectName: config.projectName,
     rounds: config.rounds.map(({ round, expectedFileNames }) => ({
@@ -290,12 +306,14 @@ export const useTargetedNanoporeStore = create<TargetedNanoporeState>((set, get)
     qcLocked: false,
     runState: emptyRunState(),
   }),
-  prepareRerun: () => set({
-    currentStep: "analyze",
-    qcLocked: false,
-    runState: emptyRunState(),
-  }),
+  prepareRerun: () => {
+    const state = get();
+    if (state.runState.status !== "running") {
+      set({ currentStep: reachableTargetedStep(state, "analyze"), qcLocked: false, runState: emptyRunState() });
+    }
+  },
   prepareNextRun: () => set({
+    pendingSourceChecks: [],
     currentStep: "inputs",
     projectName: "",
     rounds: [makeRound(0), makeRound(1)],
@@ -320,8 +338,9 @@ export function targetedInputErrors(state: Pick<TargetedNanoporeState,
   ])];
 }
 
-export function targetedSourceErrors(state: Pick<TargetedNanoporeState, "projectName" | "rounds">): string[] {
+export function targetedSourceErrors(state: Pick<TargetedNanoporeState, "projectName" | "rounds"> & Partial<Pick<SourceChecks, "pendingSourceChecks">>): string[] {
   const errors: string[] = [];
+  if (state.pendingSourceChecks?.length) errors.push(PENDING_SOURCE_MESSAGE);
   const projectError = validateProjectName(state.projectName);
   if (projectError) errors.push(projectError);
   if (state.rounds.length < 2) errors.push("Round 0 and at least one selected round are required.");
@@ -349,9 +368,9 @@ export function targetedDesignErrors(state: Pick<TargetedNanoporeState,
   if (reference && reference.length < NANOPORE_INPUT_LIMITS.minReferenceBases) errors.push(`Reference must contain at least ${NANOPORE_INPUT_LIMITS.minReferenceBases} bases.`);
   if (state.sites.length > NANOPORE_INPUT_LIMITS.maxSites) errors.push(`At most ${NANOPORE_INPUT_LIMITS.maxSites} target codons are supported.`);
   if (!Number.isInteger(state.cdsStart) || !Number.isInteger(state.cdsEnd) || state.cdsStart < 1 || state.cdsEnd > reference.length || state.cdsEnd < state.cdsStart) {
-    errors.push("CDS start/end must define a valid interval inside the reference.");
+    errors.push("Coding sequence start and end must define a valid interval inside the reference.");
   } else if ((state.cdsEnd - state.cdsStart + 1) % 3 !== 0) {
-    errors.push("CDS length must be divisible by 3.");
+    errors.push("Coding sequence length must be divisible by 3.");
   }
   try {
     resolveTargetSites(reference, state.sites.map((s) => ({ name: s.name, ntStart: s.ntStart, length: 3 })));
@@ -360,7 +379,7 @@ export function targetedDesignErrors(state: Pick<TargetedNanoporeState,
   }
   for (const site of state.sites) {
     if (site.ntStart < state.cdsStart || site.ntStart + 2 > state.cdsEnd || (site.ntStart - state.cdsStart) % 3 !== 0) {
-      errors.push(`${site.name || "Target"} must start on a codon boundary inside the CDS.`);
+      errors.push(`${site.name || "Target"} must start on a codon boundary inside the coding sequence.`);
     }
   }
   return [...new Set(errors)];

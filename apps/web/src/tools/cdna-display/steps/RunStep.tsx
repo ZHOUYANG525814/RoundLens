@@ -6,7 +6,6 @@ import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
-import { Label } from "@/components/ui/label";
 import {
   runInCdnaWorker,
   setCdnaWorkerErrorHandler,
@@ -19,9 +18,14 @@ import {
   zeroCoverageMessage,
 } from "@/lib/runGuards";
 import { DriveAuthProvider } from "@/adapters/DriveAuthProvider";
-import { validatePrimer, validateProjectName, validateReference, validateRoundName } from "@/lib/validation";
+import { cdnaAnalysisErrors } from "@/lib/cdnaRunValidation";
+import { displayNumberInput, readNumberInput } from "@/lib/numberInput";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+// A terminated Worker rejects its outstanding Comlink promise asynchronously.
+// Generation checks prevent that stale rejection/progress from overwriting a
+// newer run that the user started immediately after cancellation.
+let cdnaRunGeneration = 0;
 
 const TAG_COLORS: Record<string, string> = {
   info: "text-muted-foreground",
@@ -42,6 +46,7 @@ export function RunStep() {
   const pipelineMode = useRunStore((s) => s.pipelineMode);
   const projectName = useRunStore((s) => s.projectName);
   const referenceSeq = useRunStore((s) => s.referenceSeq);
+  const previewResults = useRunStore((s) => s.previewResults);
   const expectedFileNames = useRunStore((s) => s.expectedFileNames);
   const errorMessage = useRunStore((s) => s.errorMessage);
   const minMeanPhred = useRunStore((s) => s.minMeanPhred);
@@ -65,20 +70,11 @@ export function RunStep() {
   }, [pipelineMode, rounds, localFiles, driveFiles]);
   const total = uiSources.length;
   const analysisErrors = useMemo(() => {
-    const errors: string[] = [];
-    const projectError = validateProjectName(projectName); if (projectError) errors.push(projectError);
-    const referenceError = validateReference(referenceSeq); if (referenceError) errors.push(referenceError);
-    if (rounds.length < 2) errors.push("Round 0 and at least one selected round are required.");
-    if (rounds.some((round) => validateRoundName(round.name) || validatePrimer(round.fwPrimer, "Forward") || validatePrimer(round.rvPrimer, "Reverse"))) errors.push("Every round needs a valid name and primer pair.");
-    if (rounds.some((round) => round.cdsStart == null || round.cdsEnd == null || round.cdsEnd < round.cdsStart || (round.cdsEnd - round.cdsStart + 1) % 3 !== 0)) errors.push("Every round needs an in-frame CDS interval.");
-    if (pipelineMode === "per-round" && rounds.some((round) => round.sources.length === 0 || round.sources.some((source) => !source.file && !source.driveRef))) errors.push("Select every expected shard and bind at least one FASTQ to every round.");
-    if (pipelineMode === "multiplexed") {
-      if (total === 0) errors.push("Select at least one FASTQ file.");
-      if (total < expectedFileNames.length) errors.push("Select a FASTQ for every expected slot in the imported locked config.");
-    }
-    if (!Number.isFinite(minMeanPhred) || minMeanPhred < 0 || minMeanPhred > 40 || !Number.isFinite(minMeanPhredCds) || minMeanPhredCds < 0 || minMeanPhredCds > 40 || !Number.isFinite(pseudocount) || pseudocount <= 0 || pseudocount > 100) errors.push("One or more QC/statistical settings are outside the supported range.");
-    return errors;
-  }, [driveFiles, expectedFileNames, localFiles, minMeanPhred, minMeanPhredCds, pipelineMode, projectName, pseudocount, referenceSeq, rounds, total]);
+    return cdnaAnalysisErrors({
+      projectName, referenceSeq, rounds, pipelineMode, localFiles, driveFiles,
+      previewResults, expectedFileNames, minMeanPhred, minMeanPhredCds, pseudocount,
+    });
+  }, [previewResults, driveFiles, expectedFileNames, localFiles, minMeanPhred, minMeanPhredCds, pipelineMode, projectName, pseudocount, referenceSeq, rounds, total]);
 
   // Pipe worker bundle/import errors into the run log so they're visible.
   useEffect(() => {
@@ -89,10 +85,8 @@ export function RunStep() {
 
   const start = useCallback(async () => {
     const s = useRunStore.getState();
-    if (analysisErrors.length > 0) {
-      s.failRun(analysisErrors.join(" "));
-      return;
-    }
+    if (!s.startRun()) return;
+    const generation = ++cdnaRunGeneration;
     const roundsCfg: RoundConfigInput[] = s.rounds.map((r) => ({
       name: r.name,
       fwPrimer: r.fwPrimer,
@@ -148,7 +142,6 @@ export function RunStep() {
       jobLocalFiles = s.localFiles;
     }
 
-    s.startRun();
     s.appendLog({ text: "Verifying FASTQ source uniqueness…", tag: "info" });
     let duplicateCheck;
     try {
@@ -168,7 +161,9 @@ export function RunStep() {
             )
           : s.driveFiles.map((file) => ({ file, label: file.name })),
       );
+      if (generation !== cdnaRunGeneration || useRunStore.getState().status !== "running") return;
     } catch (error) {
+      if (generation !== cdnaRunGeneration || useRunStore.getState().status !== "running") return;
       const msg = `Could not verify FASTQ uniqueness: ${
         error instanceof Error ? error.message : String(error)
       }`;
@@ -190,8 +185,7 @@ export function RunStep() {
         .map((labels) => labels.join(" ↔ "))
         .join("; ");
       const confirmed = window.confirm(
-        "Possible duplicate FASTQ inputs were found using file size plus sampled head/tail SHA-256 " +
-          `(not a complete content hash): ${details}. Continue anyway?`,
+        `Possible duplicate FASTQ inputs have the same size and matching samples from the beginning and end of each file. ${details}. Continue anyway?`,
       );
       if (!confirmed) {
         const msg = "Run cancelled: possible duplicate FASTQ inputs were not confirmed.";
@@ -205,13 +199,13 @@ export function RunStep() {
     s.appendLog({
       text:
         `Pipeline started · mode=${s.pipelineMode} · ${roundsCfg.length} round(s) · ` +
-        `${jobLocalFiles.length + jobDriveFiles.length} file(s) · WASM=${s.useWasm}`,
+        `${jobLocalFiles.length + jobDriveFiles.length} file(s) · engine=${s.useWasm ? "WebAssembly" : "TypeScript"}`,
       tag: "info",
     });
     try {
       // Drive bearer token: prefer the one stashed by the Sources flow
       // (multiplexed mode). For per-round Drive picks we read from the
-      // DriveAuthProvider's sessionStorage cache so a Configure-time pick
+      // DriveAuthProvider's sessionStorage cache so an Inputs-time pick
       // still has a valid token to ship to the worker.
       let driveToken: string | undefined;
       let driveAuth: DriveAuthProvider | undefined;
@@ -219,6 +213,7 @@ export function RunStep() {
         if (!CLIENT_ID) throw new Error("Google Drive OAuth is not configured.");
         driveAuth = new DriveAuthProvider({ clientId: CLIENT_ID });
         driveToken = await driveAuth.getToken();
+        if (generation !== cdnaRunGeneration || useRunStore.getState().status !== "running") return;
       }
       const outcome = await runInCdnaWorker(
         {
@@ -249,13 +244,22 @@ export function RunStep() {
           mode: s.pipelineMode,
           ...(sourceRoundIndices ? { sourceRoundIndices } : {}),
         },
-        (p) => useRunStore.getState().updateProgress(p),
-        // onLog (Phase 6.13): pipeline pushes settings recap, filter-funnel
-        // snapshots, library-median diagnostic, FDR summary. Each entry is
+        (p) => {
+          const latest = useRunStore.getState();
+          if (generation === cdnaRunGeneration && latest.status === "running") latest.updateProgress(p);
+        },
+        // Pipeline pushes settings recap, filter-funnel
+        // quality summaries, library medians and multiple-testing diagnostics. Each entry is
         // appended verbatim to the UI's terminal log panel.
-        (m) => useRunStore.getState().appendLog({ text: m.text, tag: m.tag }),
+        (m) => {
+          const latest = useRunStore.getState();
+          if (generation === cdnaRunGeneration && latest.status === "running") {
+            latest.appendLog({ text: m.text, tag: m.tag });
+          }
+        },
         driveAuth ? () => driveAuth!.getToken() : undefined,
       );
+      if (generation !== cdnaRunGeneration || useRunStore.getState().status !== "running") return;
       const passed = Object.values(outcome.statsByRound).reduce(
         (acc, r) => acc + r.passed_qc,
         0,
@@ -268,18 +272,21 @@ export function RunStep() {
         return;
       }
       useRunStore.getState().appendLog({
-        text: `Pipeline complete · ${outcome.globalUnassigned.toLocaleString()} unassigned · ${passed.toLocaleString()} passed-QC reads`,
+        text: `Pipeline complete · ${outcome.globalUnassigned.toLocaleString()} unassigned · ${passed.toLocaleString()} reads passed quality control`,
         tag: "success",
       });
       useRunStore.getState().finishRun(outcome);
     } catch (e: unknown) {
+      const latest = useRunStore.getState();
+      if (generation !== cdnaRunGeneration || latest.status === "cancelled") return;
       const msg = (e as Error).message;
-      useRunStore.getState().appendLog({ text: `ERROR: ${msg}`, tag: "error" });
-      useRunStore.getState().failRun(msg);
+      latest.appendLog({ text: `ERROR: ${msg}`, tag: "error" });
+      latest.failRun(msg);
     }
-  }, [analysisErrors]);
+  }, []);
 
   const cancel = useCallback(() => {
+    cdnaRunGeneration++;
     terminateCdnaWorker();
     const s = useRunStore.getState();
     s.cancelRun();
@@ -289,6 +296,13 @@ export function RunStep() {
   const sources = uiSources;
 
   const showProgress = status !== "idle";
+  const statusText = {
+    idle: `Ready to analyze ${total} ${total === 1 ? "file" : "files"} across ${rounds.length} rounds.`,
+    running: "Reading files, assigning reads to rounds and counting peptides.",
+    done: "Analysis complete.",
+    error: "Analysis stopped with an error.",
+    cancelled: "Analysis cancelled.",
+  }[status];
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -297,13 +311,7 @@ export function RunStep() {
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <div>
             <CardTitle>Run pipeline</CardTitle>
-            <CardDescription>
-              {status === "idle" && `Ready: ${total} file(s) queued, ${rounds.length} round(s) configured.`}
-              {status === "running" && "Streaming, demultiplexing, and aggregating."}
-              {status === "done" && "Finished — results below."}
-              {status === "error" && "Halted with an error."}
-              {status === "cancelled" && "Cancelled."}
-            </CardDescription>
+            <CardDescription>{statusText}</CardDescription>
           </div>
           {status !== "running" && (
             <Button size="lg" onClick={start} disabled={analysisErrors.length > 0}>
@@ -321,7 +329,37 @@ export function RunStep() {
       </Card>
       </div>
 
-      <Card><CardHeader><CardTitle className="text-base">Inputs and design</CardTitle><CardDescription>Confirm the round/file binding and CDS definition before the full run.</CardDescription></CardHeader><CardContent className="space-y-3 text-sm"><div className="rounded bg-muted/40 p-3 text-xs">Mode: <strong>{pipelineMode}</strong> · {rounds.length} rounds · {total} files · reference {referenceSeq.length.toLocaleString()} bp</div><div className="space-y-1 rounded border p-3">{uiSources.map((source, index) => <div key={`${source.name}:${index}`} className="flex flex-wrap justify-between gap-x-3 text-xs"><span className="min-w-0 font-mono">{source.roundName ? `${source.roundName} ← ` : ""}{source.name}</span><span className="text-muted-foreground">{isGzipFastq(source.name) ? "gzip" : "uncompressed"}{source.sizeBytes != null ? ` · ${formatBytes(source.sizeBytes)}` : " · size unknown"}</span></div>)}</div>{rounds.map((round) => <div key={round.id} className="rounded border p-3"><strong>{round.name}</strong><div className="mt-1 text-xs text-muted-foreground">Fw {round.fwPrimer} · Rv {round.rvPrimer} · CDS {round.cdsStart ?? "?"}–{round.cdsEnd ?? "?"}</div></div>)}</CardContent></Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Inputs and design</CardTitle>
+          <CardDescription>Check the files, primers and coding sequence for each round before you run the analysis.</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-3 text-sm">
+          <div className="rounded bg-muted/40 p-3 text-xs">
+            {`${pipelineMode === "multiplexed" ? "Multiplexed" : "Separate files per round"} · ${rounds.length} rounds · ${total} ${total === 1 ? "file" : "files"} · reference length ${referenceSeq.length.toLocaleString()} bases`}
+          </div>
+          <div className="space-y-1 rounded border p-3">
+            {uiSources.map((source, index) => (
+              <div key={`${source.name}:${index}`} className="flex flex-wrap justify-between gap-x-3 text-xs">
+                <span translate="no" className="min-w-0 font-mono">{source.roundName ? `${source.roundName} ← ${source.name}` : source.name}</span>
+                <span className="text-muted-foreground">
+                  {`${isGzipFastq(source.name) ? "gzip" : "uncompressed"} · ${source.sizeBytes != null ? formatBytes(source.sizeBytes) : "size unknown"}`}
+                </span>
+              </div>
+            ))}
+          </div>
+          {rounds.map((round) => (
+            <div key={round.id} className="rounded border p-3">
+              <strong translate="no">{round.name}</strong>
+              <dl className="mt-1 grid grid-cols-[max-content_1fr] gap-x-2 text-xs text-muted-foreground">
+                <dt>Forward primer</dt><dd translate="no" className="break-all font-mono">{round.fwPrimer}</dd>
+                <dt>Reverse primer</dt><dd translate="no" className="break-all font-mono">{round.rvPrimer}</dd>
+                <dt>Coding sequence</dt><dd translate="no">{`${round.cdsStart ?? "?"}–${round.cdsEnd ?? "?"}`}</dd>
+              </dl>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
 
       <NgSettings />
 
@@ -343,28 +381,37 @@ export function RunStep() {
 
 function NgSettings() {
   const s = useRunStore();
-  return <><Card><CardHeader><CardTitle className="text-base">QC and statistics</CardTitle><CardDescription>Read Q ≥ {s.minMeanPhred}; CDS Q ≥ {s.minMeanPhredCds}; pseudocount {s.pseudocount} RPM; stop filtering {s.filterStop ? "on" : "off"}; engine {s.useWasm ? "WASM" : "TypeScript"}.</CardDescription></CardHeader><CardContent><details><summary className="cursor-pointer text-sm font-medium">Advanced settings</summary><div className="mt-4 grid gap-4 sm:grid-cols-2">
-    <label className="space-y-1 text-xs"><Label>Minimum mean read Q</Label><Input disabled={s.status === "running"} type="number" min={0} max={40} value={s.minMeanPhred} onChange={(event) => s.setMinMeanPhred(Number(event.target.value))} /></label>
-    <label className="space-y-1 text-xs"><Label>Minimum mean CDS Q</Label><Input disabled={s.status === "running"} type="number" min={0} max={40} value={s.minMeanPhredCds} onChange={(event) => s.setMinMeanPhredCds(Number(event.target.value))} /></label>
-    <label className="space-y-1 text-xs"><Label>Enrichment pseudocount (RPM)</Label><Input disabled={s.status === "running"} type="number" min={Number.MIN_VALUE} max={100} step={0.5} value={s.pseudocount} onChange={(event) => s.setPseudocount(Number(event.target.value))} /></label>
-    <div className="space-y-3 text-sm"><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.filterStop} onChange={(event) => s.setFilterStop(event.target.checked)} />Discard premature stop codons</label><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.useWasm} onChange={(event) => s.setUseWasm(event.target.checked)} />Use WASM analysis engine</label></div>
+  return <><Card><CardHeader>
+    <CardTitle className="text-base">Quality control and enrichment settings</CardTitle>
+    <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm text-muted-foreground">
+      <dt>Minimum mean read quality (Phred score)</dt><dd translate="no">{Number.isFinite(s.minMeanPhred) ? s.minMeanPhred : "—"}</dd>
+      <dt>Minimum mean coding sequence quality (Phred score)</dt><dd translate="no">{Number.isFinite(s.minMeanPhredCds) ? s.minMeanPhredCds : "—"}</dd>
+      <dt>Enrichment pseudocount (reads per million)</dt><dd translate="no">{Number.isFinite(s.pseudocount) ? s.pseudocount : "—"}</dd>
+      <dt>Reads with a stop codon</dt><dd>{s.filterStop ? "Discard" : "Keep"}</dd>
+      <dt>Analysis engine</dt><dd translate="no">{s.useWasm ? "WebAssembly" : "TypeScript"}</dd>
+    </dl>
+  </CardHeader><CardContent><details><summary className="cursor-pointer text-sm font-medium">Advanced settings</summary><div className="mt-4 grid gap-4 sm:grid-cols-2">
+    <label className="space-y-1 text-xs"><span>Minimum mean read quality (Phred score)</span><Input disabled={s.status === "running"} type="number" min={0} max={40} value={displayNumberInput(s.minMeanPhred)} onChange={(event) => s.setMinMeanPhred(readNumberInput(event.currentTarget))} /></label>
+    <label className="space-y-1 text-xs"><span>Minimum mean coding sequence quality (Phred score)</span><Input disabled={s.status === "running"} type="number" min={0} max={40} value={displayNumberInput(s.minMeanPhredCds)} onChange={(event) => s.setMinMeanPhredCds(readNumberInput(event.currentTarget))} /></label>
+    <label className="space-y-1 text-xs"><span>Enrichment pseudocount (reads per million)</span><Input disabled={s.status === "running"} type="number" min={Number.MIN_VALUE} max={100} step={0.5} value={displayNumberInput(s.pseudocount)} onChange={(event) => s.setPseudocount(readNumberInput(event.currentTarget))} /></label>
+    <div className="space-y-3 text-sm"><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.filterStop} onChange={(event) => s.setFilterStop(event.target.checked)} />Discard reads with a stop codon</label><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.useWasm} onChange={(event) => s.setUseWasm(event.target.checked)} />Use the WebAssembly analysis engine</label></div>
   </div></details></CardContent></Card>
-  <Card><CardHeader><CardTitle className="text-base">System-managed structural safeguards</CardTitle><CardDescription>Fixed pipeline rules are shown for auditability. NGS uses anchor-based fixed-coordinate extraction, not full-reference gapped realignment.</CardDescription></CardHeader><CardContent className="space-y-3">
+  <Card><CardHeader><CardTitle className="text-base">How reads are processed</CardTitle><CardDescription>RoundLens finds the forward primer in each read and uses your chosen coordinates to extract the coding sequence.</CardDescription></CardHeader><CardContent className="space-y-3">
     <div className="grid gap-2 text-xs sm:grid-cols-2">
-      <Fixed label="FASTQ handling" value="streamed; malformed records isolated" />
+      <Fixed label="FASTQ files" value="processed one read at a time, with malformed records isolated" />
       <Fixed label="Read orientation" value="forward, then reverse complement" />
-      <Fixed label="Forward anchor" value="exact primer 3′ terminal 10 nt" />
+      <Fixed label="Forward anchor" value="exact match to the final 10 bases of the forward primer" />
       <Fixed label="Sequence normalization" value="uppercase A/C/G/T/N" />
-      <Fixed label="CDS model" value="fixed coordinates after the anchor" />
-      <Fixed label="CDS structure" value="in bounds; configured length divisible by 3" />
+      <Fixed label="Coding sequence positions" value="fixed coordinates after the anchor" />
+      <Fixed label="Coding sequence length" value="within the read and divisible by three" />
       <Fixed label="Dominant DNA ties" value="lexicographically smallest sequence" />
-      <Fixed label="Multiple testing" value="BH-FDR per round comparison" />
+      <Fixed label="Multiple testing" value="Benjamini–Hochberg false discovery rate correction for each round comparison" />
     </div>
     <div className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground">
-      {s.pipelineMode === "multiplexed"
-        ? "Multiplexed round assignment: barcode score ≤ 1.0 and best-vs-runner-up margin ≥ 1.0. Reads that cannot be assigned uniquely remain unassigned."
-        : "Per-round assignment: the file binding locks the biological round. The same exact anchor and barcode score ≤ 1.0 are checked, but reads are never reassigned to another round."}
-      {" "}Insertions or deletions are not repaired by this NGS path; use a reference and primer/CDS coordinates that match the amplicon design.
+      <p>{s.pipelineMode === "multiplexed"
+        ? "A read is assigned to a round when its barcode score is at most 1.0 and beats the next-best score by at least 1.0. Ambiguous reads remain unassigned."
+        : "The input file determines the round for each read. The read must match the primer anchor exactly and have a barcode score of at most 1.0."}</p>
+      <p className="mt-2">An insertion or deletion inside the coding sequence can change the peptide that is counted. To identify insertions or deletions by aligning reads across the full reference, use the Nanopore workflow.</p>
     </div>
   </CardContent></Card></>;
 }
@@ -466,16 +513,16 @@ function OverallProgress() {
     ? Math.max(0, ((totalKnownBytes - bytesDone) / bytesDone) * elapsed)
     : null;
 
+  const progressText = hasUnknownTotal
+    ? `${formatBytes(bytesDone)} processed · total unknown`
+    : `${pct.toFixed(1)}% · ${formatBytes(bytesDone)} / ${formatBytes(totalKnownBytes)}`;
+
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between text-xs">
         <span className="font-medium">Overall</span>
         <span className="font-mono text-muted-foreground">
-          {hasUnknownTotal
-            ? `${formatBytes(bytesDone)} processed · total unknown`
-            : `${pct.toFixed(1)}% · ${formatBytes(bytesDone)} / ${formatBytes(totalKnownBytes)}`} ·{" "}
-          {formatDuration(elapsed)} elapsed
-          {eta != null && ` · ETA ${formatDuration(eta)}`}
+          {`${progressText} · ${formatDuration(elapsed)} elapsed${eta != null ? ` · about ${formatDuration(eta)} remaining` : ""}`}
         </span>
       </div>
       <Progress value={pct} />
@@ -504,11 +551,10 @@ function PerFileProgress({
       <div className="flex items-center justify-between text-xs">
         <span className="flex items-center gap-1.5 min-w-0">
           {isActive && <Badge variant="default" className="text-[10px] py-0">streaming</Badge>}
-          <span className="truncate font-mono">{name}</span>
+          <span translate="no" className="truncate font-mono">{name}</span>
         </span>
-        <span className="font-mono text-muted-foreground shrink-0 ml-2">
-          {formatBytes(bytesDone)}
-          {totalBytes != null && ` / ${formatBytes(totalBytes)} · ${pct.toFixed(0)}%`}
+        <span translate="no" className="font-mono text-muted-foreground shrink-0 ml-2">
+          {totalBytes == null ? formatBytes(bytesDone) : `${formatBytes(bytesDone)} / ${formatBytes(totalBytes)} · ${pct.toFixed(0)}%`}
         </span>
       </div>
       <Progress value={pct} className="h-1.5" />

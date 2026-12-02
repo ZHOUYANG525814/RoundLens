@@ -1,22 +1,16 @@
-// Single global store covering the full wizard. Step 1 collects sources,
-// Step 2 collects configuration, Step 3 runs anchor alignment ("Preview"),
-// Step 4 runs the pipeline, Step 5 shows the results dashboard. Per-step
-// data lives in one flat store so the user can step backwards without losing
-// previously-entered values.
+// State for the four-step NGS workflow: Inputs → Design → Analyze → Results.
+// Per-step data lives in one store so backward navigation preserves the draft.
 
 import { create } from "zustand";
+import { sourceChecks, type SourceChecks } from "../lib/sourceChecks";
 import type { DriveFileRef, PipelineOutcome, PipelineProgressMsg } from "../worker/types";
 import { LIMITS } from "../lib/validation";
+import { cdnaAnalysisErrors, cdnaDesignErrors, cdnaSourceErrors } from "../lib/cdnaRunValidation";
+import { reachableStep, WORKFLOW_STEPS, type WorkflowStep } from "../lib/workflowNavigation";
 export type { DriveFileRef };
 
-// Steps are referenced by string id so the store stays tool-agnostic. The
-// active tool (currently tools/cdna-display) decides which ids are valid
-// and in what order — see STEP_ORDER below for the cDNA-DISPLAY ordering.
-export type StepId = string;
-// Ordering for the navigation helpers (goNext / goPrev). When a second tool
-// ships, lift this to be tool-aware (per-tool store or a context-provided
-// step list); for now, single-tool ordering lives here.
-export const STEP_ORDER: StepId[] = ["inputs", "design", "analyze", "results"];
+export const STEP_ORDER = WORKFLOW_STEPS;
+export type StepId = WorkflowStep;
 
 export type RunStatus = "idle" | "running" | "done" | "error" | "cancelled";
 
@@ -85,7 +79,7 @@ export interface CdnaLockedConfigImport {
 export type { PreviewResult, PreviewStatus } from "../tools/cdna-display/preview";
 import type { PreviewResult } from "../tools/cdna-display/preview";
 
-interface RunState {
+export interface RunState extends SourceChecks {
   currentStep: StepId;
 
   // Step 1 — sources
@@ -95,7 +89,7 @@ interface RunState {
   /** Multiplexed-mode filename prompts restored from a locked config. */
   expectedFileNames: string[];
 
-  // Step 2 — configure
+  // Design inputs
   referenceSeq: string;
   rounds: RoundForm[];
   adaptive: boolean;
@@ -110,12 +104,12 @@ interface RunState {
   /** Enrichment pseudocount in RPM units. 0.5 is recommended; 1.0 reproduces RPM+1 scores. */
   pseudocount: number;
 
-  // Step 3 — preview
+  // Design preview
   /** Estimated read length, sampled from the first FASTQ during preview. */
   estimatedReadLength: number;
   previewResults: PreviewResult[];
 
-  // Step 4 — run
+  // Analyze state
   status: RunStatus;
   progress: PipelineProgressMsg | null;
   perSourceBytes: Record<number, number>;
@@ -123,12 +117,12 @@ interface RunState {
   finishedAt: number | null;
   log: LogEntry[];
 
-  // Step 5 — results
+  // Results state
   outcome: PipelineOutcome | null;
   errorMessage: string | null;
 
   // Setters
-  setStep: (s: StepId) => void;
+  setStep: (s: string) => void;
   goNext: () => void;
   goPrev: () => void;
 
@@ -153,7 +147,7 @@ interface RunState {
   setPreview: (estReadLen: number, results: PreviewResult[]) => void;
   clearPreview: () => void;
 
-  startRun: () => void;
+  startRun: () => boolean;
   updateProgress: (p: PipelineProgressMsg) => void;
   finishRun: (outcome: PipelineOutcome) => void;
   failRun: (msg: string) => void;
@@ -198,7 +192,13 @@ function invalidatedRun(): Pick<RunState,
   };
 }
 
+function reachableCdnaStep(state: RunState, step: string): StepId {
+  return reachableStep(step, () => cdnaSourceErrors(state).length === 0,
+    () => cdnaDesignErrors(state).length === 0, state.status === "done" && state.outcome != null);
+}
+
 export const useRunStore = create<RunState>((set, get) => ({
+  ...sourceChecks(set, get),
   currentStep: "inputs",
 
   projectName: "",
@@ -229,14 +229,18 @@ export const useRunStore = create<RunState>((set, get) => ({
   outcome: null,
   errorMessage: null,
 
-  setStep: (s) => set({ currentStep: s }),
+  setStep: (step) => {
+    const state = get();
+    if (state.status === "running" || !STEP_ORDER.some((id) => id === step)) return;
+    set({ currentStep: reachableCdnaStep(state, step) });
+  },
   goNext: () => {
     const i = STEP_ORDER.indexOf(get().currentStep);
-    if (i < STEP_ORDER.length - 1) set({ currentStep: STEP_ORDER[i + 1]! });
+    if (i < STEP_ORDER.length - 1) get().setStep(STEP_ORDER[i + 1]!);
   },
   goPrev: () => {
     const i = STEP_ORDER.indexOf(get().currentStep);
-    if (i > 0) set({ currentStep: STEP_ORDER[i - 1]! });
+    if (i > 0) get().setStep(STEP_ORDER[i - 1]!);
   },
 
   setProjectName: (v) => set({ projectName: v, ...invalidatedRun() }),
@@ -256,7 +260,7 @@ export const useRunStore = create<RunState>((set, get) => ({
       ),
       ...invalidatedRun(),
     }),
-  clearAllFiles: () => set({ localFiles: [], driveFiles: [], ...invalidatedRun() }),
+  clearAllFiles: () => set({ pendingSourceChecks: [], localFiles: [], driveFiles: [], ...invalidatedRun() }),
 
   setReferenceSeq: (v) => set({ referenceSeq: v.toUpperCase().replace(/[^ACGTN]/g, ""), previewResults: [], ...invalidatedRun() }),
   setRounds: (rounds) => set({ rounds, previewResults: [], ...invalidatedRun() }),
@@ -276,11 +280,16 @@ export const useRunStore = create<RunState>((set, get) => ({
           ...invalidatedRun(),
         })
       : undefined,
-  removeRound: (id) => set({ rounds: get().rounds.filter((r) => r.id !== id), previewResults: [], ...invalidatedRun() }),
+  removeRound: (id) => {
+    if (get().rounds.length <= 2 || get().rounds[0]?.id === id) return;
+    set({ rounds: get().rounds.filter((r) => r.id !== id), previewResults: [], ...invalidatedRun() });
+  },
   setAdaptive: (v) => set({ adaptive: v, ...invalidatedRun() }),
   setFilterStop: (v) => set({ filterStop: v, ...invalidatedRun() }),
   setUseWasm: (v) => set({ useWasm: v, ...invalidatedRun() }),
-  setPipelineMode: (m) => set({ pipelineMode: m, previewResults: [], ...invalidatedRun() }),
+  setPipelineMode: (mode) => {
+    if (mode !== get().pipelineMode) set({ pendingSourceChecks: [], pipelineMode: mode, previewResults: [], ...invalidatedRun() });
+  },
   setMinMeanPhred: (v) => set({ minMeanPhred: v, ...invalidatedRun() }),
   setMinMeanPhredCds: (v) => set({ minMeanPhredCds: v, ...invalidatedRun() }),
   setPseudocount: (v) => set({ pseudocount: v, ...invalidatedRun() }),
@@ -289,7 +298,14 @@ export const useRunStore = create<RunState>((set, get) => ({
     set({ estimatedReadLength: estReadLen, previewResults: results }),
   clearPreview: () => set({ previewResults: [] }),
 
-  startRun: () =>
+  startRun: () => {
+    const state = get();
+    if (state.currentStep !== "analyze" || state.status === "running") return false;
+    const errors = cdnaAnalysisErrors(state);
+    if (errors.length) {
+      state.failRun(errors.join(" "));
+      return false;
+    }
     set({
       status: "running",
       progress: null,
@@ -299,20 +315,26 @@ export const useRunStore = create<RunState>((set, get) => ({
       log: [],
       startedAt: performance.now(),
       finishedAt: null,
-    }),
+    });
+    return true;
+  },
   updateProgress: (p) =>
     set((s) => ({
       progress: p,
       perSourceBytes: { ...s.perSourceBytes, [p.sourceIndex]: p.bytesProcessed },
     })),
-  finishRun: (outcome) =>
-    set({ status: "done", outcome, finishedAt: performance.now(), currentStep: "results" }),
+  finishRun: (outcome) => {
+    const state = get();
+    if (state.status !== "running") return;
+    set({ status: "done", outcome, finishedAt: performance.now(), currentStep: "results" });
+  },
   failRun: (msg) => set({ status: "error", errorMessage: msg, finishedAt: performance.now() }),
   cancelRun: () => set({ status: "cancelled", finishedAt: performance.now() }),
 
   appendLog: (entry) => set((s) => ({ log: [...s.log, { ...entry, at: performance.now() }] })),
   loadLockedConfig: (config) =>
     set({
+      pendingSourceChecks: [],
       currentStep: "inputs",
       projectName: config.projectName,
       localFiles: [],
@@ -352,10 +374,14 @@ export const useRunStore = create<RunState>((set, get) => ({
       errorMessage: null,
     }),
 
-  prepareRerun: () => set({ currentStep: "analyze", ...invalidatedRun() }),
+  prepareRerun: () => {
+    const state = get();
+    if (state.status !== "running") set({ currentStep: reachableCdnaStep(state, "analyze"), ...invalidatedRun() });
+  },
 
   resetAll: () =>
     set({
+      pendingSourceChecks: [],
       currentStep: "inputs",
       projectName: "",
       localFiles: [],

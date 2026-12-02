@@ -21,9 +21,12 @@ import {
   targetedZeroCoverage,
   zeroCoverageMessage,
 } from "@/lib/runGuards";
-import { QcSettingsPanel, targetedQcSettingsValid } from "./QcStep";
+import { QcSettingsPanel, targetedQcSettingsValid, TARGETED_QC_FIELDS } from "./QcStep";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
+// See the NGS runner: Worker termination rejects asynchronously, so a stale
+// attempt must never write into a newly started run.
+let targetedRunGeneration = 0;
 
 const TAG_COLORS: Record<TargetedLogEntry["tag"], string> = {
   info: "text-muted-foreground",
@@ -36,7 +39,7 @@ export function RunStep() {
   const s = useTargetedNanoporeStore();
   const running = s.runState.status === "running";
   const configErrors = targetedInputErrors(s);
-  if (!targetedQcSettingsValid(s.settings)) configErrors.push("One or more QC/statistical settings are outside the supported range.");
+  if (!targetedQcSettingsValid(s.settings)) configErrors.push("One or more quality or enrichment settings are outside the supported range.");
   const uiSources = useMemo(() => {
     const local = s.rounds.flatMap((round) =>
       round.files.flatMap((source) =>
@@ -74,12 +77,14 @@ export function RunStep() {
 
   const run = useCallback(async () => {
     const current = useTargetedNanoporeStore.getState();
+    if (current.currentStep !== "analyze" || current.runState.status === "running") return;
     const validationErrors = targetedInputErrors(current);
-    if (!targetedQcSettingsValid(current.settings)) validationErrors.push("One or more QC/statistical settings are outside the supported range.");
+    if (!targetedQcSettingsValid(current.settings)) validationErrors.push("One or more quality or enrichment settings are outside the supported range.");
     if (validationErrors.length > 0) {
       current.setRunState({ status: "error", error: validationErrors.join(" "), outcome: null });
       return;
     }
+    const generation = ++targetedRunGeneration;
     current.setRunState({
       status: "running",
       error: null,
@@ -137,6 +142,7 @@ export function RunStep() {
           ),
         ),
       );
+      if (generation !== targetedRunGeneration || useTargetedNanoporeStore.getState().runState.status !== "running") return;
       if (duplicateCheck.exactGroups.length > 0) {
         throw new Error(
           "The same FASTQ source was bound more than once: " +
@@ -150,7 +156,10 @@ export function RunStep() {
           "Possible duplicate FASTQ inputs were found using file size plus sampled head/tail SHA-256 " +
             `(not a complete content hash): ${details}. Continue anyway?`,
         )) {
-          throw new Error("Run cancelled: possible duplicate FASTQ inputs were not confirmed.");
+          const latest = useTargetedNanoporeStore.getState();
+          latest.appendRunLog({ tag: "warning", msg: "Run cancelled: possible duplicate FASTQ inputs were not confirmed." });
+          latest.setRunState({ status: "cancelled", finishedAt: Date.now() });
+          return;
         }
         current.appendRunLog({ tag: "warning", msg: `Possible duplicates confirmed by user: ${details}` });
       }
@@ -159,6 +168,7 @@ export function RunStep() {
       if (driveFiles.length) {
         if (!CLIENT_ID) throw new Error("Google Drive OAuth is not configured.");
         driveToken = await new DriveAuthProvider({ clientId: CLIENT_ID }).getToken();
+        if (generation !== targetedRunGeneration || useTargetedNanoporeStore.getState().runState.status !== "running") return;
       }
 
       const outcome = await runInTargetedNanoporeWorker(
@@ -180,26 +190,31 @@ export function RunStep() {
           })),
           settings: {
             ...current.settings,
-            reportHaplotypes:
-              current.reportHaplotypes && current.sites.length >= 2,
+            reportHaplotypes: current.reportHaplotypes && current.sites.length >= 2,
           },
           // Enabled after exact 53,066-read MTG output hashes matched TS and
           // three development profiles exceeded the 1.5x/RSS gates.
           useWasmAlignment: true,
         },
-        (progress) =>
-          useTargetedNanoporeStore.getState().updateRunProgress(progress),
-        (event) =>
-          useTargetedNanoporeStore
-            .getState()
-            .appendRunLog({ tag: event.tag, msg: event.text }),
+        (progress) => {
+          const latest = useTargetedNanoporeStore.getState();
+          if (generation === targetedRunGeneration && latest.runState.status === "running") {
+            latest.updateRunProgress(progress);
+          }
+        },
+        (event) => {
+          const latest = useTargetedNanoporeStore.getState();
+          if (generation === targetedRunGeneration && latest.runState.status === "running") {
+            latest.appendRunLog({ tag: event.tag, msg: event.text });
+          }
+        },
         driveFiles.length
           ? () => new DriveAuthProvider({ clientId: CLIENT_ID! }).getToken()
           : undefined,
       );
 
       const latest = useTargetedNanoporeStore.getState();
-      if (latest.runState.status === "cancelled") return;
+      if (generation !== targetedRunGeneration || latest.runState.status !== "running") return;
       const zeroCoverage = targetedZeroCoverage(
         outcome,
         current.reportHaplotypes && current.sites.length >= 2,
@@ -224,7 +239,7 @@ export function RunStep() {
       latest.setStep("results");
     } catch (error) {
       const latest = useTargetedNanoporeStore.getState();
-      if (latest.runState.status === "cancelled") return;
+      if (generation !== targetedRunGeneration || latest.runState.status !== "running") return;
       const message = error instanceof Error ? error.message : String(error);
       latest.appendRunLog({ tag: "error", msg: `Run failed: ${message}` });
       latest.setRunState({
@@ -236,6 +251,7 @@ export function RunStep() {
   }, [uiSources.length]);
 
   const cancel = useCallback(() => {
+    targetedRunGeneration++;
     terminateTargetedNanoporeWorker();
     const current = useTargetedNanoporeStore.getState();
     current.setRunState({ status: "cancelled", finishedAt: Date.now() });
@@ -247,6 +263,13 @@ export function RunStep() {
 
   const status = s.runState.status;
   const showProgress = status !== "idle";
+  const statusText = {
+    idle: `Ready: ${uiSources.length} file(s), ${s.rounds.length} round(s), ${s.sites.length} target(s).`,
+    running: "Reading sequencing files, aligning reads to the reference, checking quality and counting target states.",
+    done: "Finished.",
+    error: "Halted with an error; the log identifies the last completed phase.",
+    cancelled: "Cancelled.",
+  }[status];
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -255,20 +278,12 @@ export function RunStep() {
         <CardHeader className="flex flex-row items-center justify-between gap-4 space-y-0">
           <div>
             <CardTitle>Run targeted Nanopore pipeline</CardTitle>
-            <CardDescription>
-              {status === "idle" &&
-                `Ready: ${uiSources.length} file(s), ${s.rounds.length} round(s), ${s.sites.length} target(s).`}
-              {status === "running" &&
-                "Streaming reads, aligning the reference, applying QC and counting target states."}
-              {status === "done" && "Finished."}
-              {status === "error" && "Halted with an error; the log identifies the last completed phase."}
-              {status === "cancelled" && "Cancelled."}
-            </CardDescription>
+            <CardDescription>{statusText}</CardDescription>
           </div>
           {running ? (
             <Button size="lg" variant="destructive" onClick={cancel}>
               <Square className="mr-2 h-4 w-4" />
-              Cancel
+              <span>Cancel</span>
             </Button>
           ) : (
             <Button
@@ -277,7 +292,7 @@ export function RunStep() {
               onClick={() => void run()}
             >
               <Play className="mr-2 h-4 w-4" />
-              Run analysis
+              <span>Run analysis</span>
             </Button>
           )}
         </CardHeader>
@@ -289,11 +304,25 @@ export function RunStep() {
       </div>
 
       <Card><CardHeader><CardTitle className="text-base">Inputs and design</CardTitle><CardDescription>Confirm every round binding before starting the full run.</CardDescription></CardHeader><CardContent className="space-y-3 text-sm">
-        {s.rounds.map((round) => <div key={round.id} className="rounded border p-3"><strong>Round {round.round}</strong><div className="mt-1 space-y-1 text-xs text-muted-foreground">{round.files.map((source) => { const name = source.file?.name ?? source.driveRef?.name ?? source.expectedFileName ?? "Missing file"; const size = source.file?.size ?? source.driveRef?.sizeBytes; return <div key={source.id}>{name} · {isGzipFastq(name) ? "gzip" : "uncompressed"}{size != null ? ` · ${formatBytes(size)}` : ""}</div>; })}</div></div>)}
-        <div className="grid gap-2 rounded bg-muted/40 p-3 text-xs sm:grid-cols-2"><span>Reference: {s.referenceSeq.length.toLocaleString()} nt</span><span>CDS: {s.cdsStart}–{s.cdsEnd}</span><span>Targets: {s.sites.map((site) => aminoAcidTargetLabel(s.referenceSeq, s.cdsStart, site.ntStart).name).join(", ") || "none"}</span><span>Combination reporting: {s.sites.length >= 2 ? "enabled" : "not applicable"}</span></div>
+        {s.rounds.map((round) => <div key={round.id} className="rounded border p-3"><strong>{`Round ${round.round}`}</strong><div className="mt-1 space-y-1 text-xs text-muted-foreground">{round.files.map((source) => { const name = source.file?.name ?? source.driveRef?.name ?? source.expectedFileName ?? "Missing file"; const size = source.file?.size ?? source.driveRef?.sizeBytes; return <div key={source.id}><span translate="no">{name}</span> · {isGzipFastq(name) ? "gzip" : "uncompressed"}{size != null && <span translate="no">{` · ${formatBytes(size)}`}</span>}</div>; })}</div></div>)}
+        <div className="grid gap-2 rounded bg-muted/40 p-3 text-xs sm:grid-cols-2"><span>{`Reference length: ${s.referenceSeq.length.toLocaleString()} bases`}</span><span>{`Coding sequence: bases ${s.cdsStart}–${s.cdsEnd}`}</span><span>Targets: <span translate="no">{s.sites.map((site) => aminoAcidTargetLabel(s.referenceSeq, s.cdsStart, site.ntStart).name).join(", ")}</span></span><span>{`Combination reporting: ${s.sites.length >= 2 ? "enabled" : "not applicable"}`}</span></div>
       </CardContent></Card>
 
-      <Card><CardHeader><CardTitle className="text-base">QC and statistics</CardTitle><CardDescription>Read Q ≥ {s.settings.minReadQ}; protected identity ≥ {(s.settings.minProtectedIdentity * 100).toFixed(0)}%; target base Q ≥ {s.settings.minTargetBaseQ}; Round 0 count ≥ {s.settings.minInputCountToScore}; pseudocount {s.settings.pseudocount} RPM; WASM alignment.</CardDescription></CardHeader><CardContent><details><summary className="cursor-pointer text-sm font-medium">Advanced settings and QC method</summary><div className="mt-4 space-y-4"><QcSettingsPanel /></div></details></CardContent></Card>
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-base">Quality control and enrichment settings</CardTitle>
+          <dl className="grid gap-x-4 gap-y-1 text-sm text-muted-foreground sm:grid-cols-2">
+            {TARGETED_QC_FIELDS.map(({ key, label }) => (
+              <div key={key} className="flex justify-between gap-2">
+                <dt>{label}</dt>
+                <dd translate="no" className="font-mono">{Number.isFinite(s.settings[key]) ? s.settings[key] : "—"}</dd>
+              </div>
+            ))}
+          </dl>
+          <CardDescription>Alignment uses WebAssembly.</CardDescription>
+        </CardHeader>
+        <CardContent><details><summary className="cursor-pointer text-sm font-medium">Advanced settings and quality checks</summary><div className="mt-4 space-y-4"><QcSettingsPanel /></div></details></CardContent>
+      </Card>
 
       {showProgress && <Card><CardHeader><CardTitle className="text-base">Progress</CardTitle></CardHeader><CardContent className="space-y-4">
         <OverallProgress sources={uiSources} />
@@ -303,9 +332,7 @@ export function RunStep() {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle className="text-base">Live log</CardTitle>
-          <Badge variant="outline" className="text-[10px]">
-            {status}
-          </Badge>
+          <Badge variant="outline" className="text-[10px]">{status}</Badge>
         </CardHeader>
         <CardContent>
           <LogViewer />
@@ -379,11 +406,10 @@ function OverallProgress({
       <div className="flex items-center justify-between gap-3 text-xs">
         <span className="font-medium">Overall</span>
         <span className="font-mono text-muted-foreground">
-          {hasUnknownTotal
-            ? `${formatBytes(bytesDone)} processed · total unknown`
-            : `${percent.toFixed(1)}% · ${formatBytes(knownBytesDone)} / ${formatBytes(totalKnownBytes)}`}{" "}
-          · {formatDuration(elapsedSeconds)} elapsed
-          {etaSeconds != null && ` · ETA ${formatDuration(etaSeconds)}`}
+          <span translate="no">{hasUnknownTotal ? formatBytes(bytesDone) : `${percent.toFixed(1)}% · ${formatBytes(knownBytesDone)} / ${formatBytes(totalKnownBytes)}`}</span>
+          {hasUnknownTotal && <span> processed · total unknown</span>}
+          {" · "}<span translate="no">{formatDuration(elapsedSeconds)}</span> elapsed
+          {etaSeconds != null && <span> · estimated time remaining <span translate="no">{formatDuration(etaSeconds)}</span></span>}
         </span>
       </div>
       <Progress value={hasUnknownTotal ? undefined : percent} />
@@ -420,9 +446,9 @@ function PerFileProgress({
               streaming
             </Badge>
           )}
-          <span className="truncate font-mono">{name}</span>
+          <span translate="no" className="truncate font-mono">{name}</span>
         </span>
-        <span className="ml-2 shrink-0 font-mono text-muted-foreground">
+        <span translate="no" className="ml-2 shrink-0 font-mono text-muted-foreground">
           {formatBytes(bytesDone)}
           {totalBytes != null &&
             ` / ${formatBytes(totalBytes)} · ${percent.toFixed(0)}%`}

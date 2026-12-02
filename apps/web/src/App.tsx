@@ -97,7 +97,7 @@ export function App() {
             title="Back to first step"
           >
             {Icon ? <Icon className="h-5 w-5 text-primary transition group-hover:scale-110" /> : null}
-            <h1 className="text-base font-semibold tracking-tight">{registration.name}</h1>
+            <h1 translate="no" className="text-base font-semibold tracking-tight">{registration.name}</h1>
           </button>
           <div className="flex items-center gap-3">
             <ToolSwitcher activeId={activeToolId} onChange={changeTool} />
@@ -170,7 +170,7 @@ function DesktopRequired() {
         <h1 className="text-xl font-semibold">Desktop browser required</h1>
         <p className="mt-3 text-sm leading-6 text-muted-foreground">
           This enrichment analysis tool runs only in a browser on a desktop or laptop computer.
-          Phones and tablets are not supported because large local FASTQ analysis requires desktop-class memory and file handling.
+          Phones and tablets are not supported because processing large sequencing files requires desktop-class memory and file handling.
         </p>
         <p className="mt-3 text-xs text-muted-foreground">
           Supported: current desktop Chrome/Chromium, Firefox, and Safari/WebKit.

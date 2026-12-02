@@ -28,7 +28,7 @@ export function validateNanoporeLocalFile(file: File): NanoporeFileCheck {
 }
 
 export function validateNanoporeDriveFile(file: DriveFileRef): NanoporeFileCheck {
-  if (!file.id || file.id.length > 256 || !/^[A-Za-z0-9_-]+$/.test(file.id)) return { ok: false, reason: "Drive file ID is invalid." };
+  if (!file.id || file.id.length > 256 || !/^[A-Za-z0-9_-]+$/.test(file.id)) return { ok: false, reason: "Drive file identifier is invalid." };
   return validateNanoporeFileName(file.name, file.sizeBytes);
 }
 

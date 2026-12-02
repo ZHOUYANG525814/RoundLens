@@ -2,7 +2,7 @@
 
 Local browser analysis of multi-round peptide enrichment and targeted Nanopore data.
 
-RoundLens provides two guided workflows: **NGS** for peptide counts and enrichment across selection rounds, and **Nanopore** for calls at predefined targets and linked states within individual reads. Both use **Inputs → Design → Analyze → Results**, with QC summaries and downloadable results.
+RoundLens provides two guided workflows: **next-generation sequencing (NGS)** for peptide counts and enrichment across selection rounds, and **Nanopore** for calls at predefined targets and linked states within individual reads. Both use **Inputs → Design → Analyze → Results**, with quality control summaries and downloadable results.
 
 - Open local FASTQ or FASTQ.gz files and organize them by selection round.
 - Inspect filtering, accepted counts and callable populations alongside enrichment.
@@ -156,6 +156,8 @@ web/
 ```
 
 ## Develop
+
+Use the full term at the first visible use of a scientific abbreviation in each step. Explain the coordinate system beside the fields where users enter positions.
 
 Requires Node 20+ and pnpm. The Rust toolchain (for `core-wasm`) is only
 needed if you actually want to rebuild the WASM — the compiled artifact is

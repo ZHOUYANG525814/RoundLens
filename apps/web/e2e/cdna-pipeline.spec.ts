@@ -2,6 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { resolve } from "node:path";
+import { collectFiveDownloads } from "./downloads";
 
 test("runs a 10k-read gzip multi-shard cDNA job end to end", async ({ page }) => {
   test.setTimeout(300_000);
@@ -57,4 +58,26 @@ test("can cancel a cDNA worker and run again with the same gzip shards", async (
   await page.getByRole("button", { name: "Run analysis" }).click();
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible({ timeout: 240_000 });
   await expect(page.getByText("10,000", { exact: true }).first()).toBeVisible();
+});
+
+test("a valid multiplexed file with no assigned reads preserves the results of the other files", async ({ page, browserName }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: /Try with demo data/ }).click();
+  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name: "unassigned.fastq",
+    mimeType: "text/plain",
+    buffer: Buffer.from("@low_quality\nACGT\n+\n!!!!\n"),
+  });
+  await expect(page.getByText("unassigned.fastq", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Continue to Analyze", exact: true }).click();
+  await page.getByRole("button", { name: "Run analysis", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible();
+  const files = await collectFiveDownloads(page, browserName === "webkit");
+  const stats = JSON.parse(files.get("test_ngs_demo_run_stats.json")!.toString("utf8"));
+  expect(stats.global_unassigned).toBe(93);
+  expect(stats.unassigned_breakdown.low_quality).toBe(43);
+  expect(stats.rounds.Round_0.passed_qc).toBe(459);
+  expect(stats.rounds.Round_1.passed_qc).toBe(449);
 });

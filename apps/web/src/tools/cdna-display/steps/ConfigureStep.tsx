@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, FileUp, X, Cloud } from "lucide-react";
 import { DriveAuthProvider } from "@/adapters/DriveAuthProvider";
 import { showDrivePicker } from "@/adapters/DrivePicker";
@@ -12,6 +12,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import {
   LIMITS,
+  SINGLE_REFERENCE_ERROR,
+  parseReferenceInput,
   peekFastq,
   sanitizeDna,
   sanitizeRoundName,
@@ -21,9 +23,11 @@ import {
   validateReference,
   validateRoundName,
 } from "@/lib/validation";
+import { cdnaDesignErrors, cdnaPrimerErrors, cdnaSourceErrors } from "@/lib/cdnaRunValidation";
 import { PreviewStep } from "./PreviewStep";
 
 export function ConfigureStep() {
+  const state = useRunStore();
   const {
     referenceSeq,
     setReferenceSeq,
@@ -32,51 +36,45 @@ export function ConfigureStep() {
     pipelineMode,
     goPrev,
     goNext,
-  } = useRunStore();
+  } = state;
 
   const fastaInput = useRef<HTMLInputElement>(null);
+  const referenceRevision = useRef(0);
+  const [invalidReference, setInvalidReference] = useState<string | null>(null);
+  const [fileMessage, setFileMessage] = useState<string | null>(null);
   const perRound = pipelineMode === "per-round";
 
-  const onFasta = async (file: File) => {
-    const text = await file.text();
-    const seq = text
-      .split("\n")
-      .filter((l) => !l.startsWith(">") && l.trim().length > 0)
-      .join("")
-      .toUpperCase()
-      .replace(/[^ACGTN]/g, "");
-    setReferenceSeq(seq);
+  useEffect(() => () => { referenceRevision.current += 1; }, []);
+
+  const applyReference = (text: string) => {
+    setFileMessage(null);
+    const sequence = parseReferenceInput(text);
+    setInvalidReference(sequence === null ? text : null);
+    setReferenceSeq(sequence ?? "");
   };
 
-  const refError = validateReference(referenceSeq);
+  const onFasta = async (file: File) => {
+    const revision = ++referenceRevision.current;
+    applyReference("");
+    setFileMessage("Reading reference file…");
+    try {
+      const text = await file.text();
+      if (revision === referenceRevision.current) applyReference(text);
+    } catch {
+      if (revision === referenceRevision.current) {
+        setFileMessage("Could not read the reference file. Select it again or paste the sequence.");
+      }
+    }
+  };
+
+  const refError = invalidReference === null ? validateReference(referenceSeq) : SINGLE_REFERENCE_ERROR;
+  // A page translator can wrap individual text nodes. Keep the count and
+  // validation message in one string so updating it replaces the text safely.
+  const referenceStatus = fileMessage ?? `${referenceSeq.length} ${referenceSeq.length === 1 ? "nucleotide" : "nucleotides"}${refError ? ` — ${refError}` : ""}`;
   const refValid = refError == null;
-  const duplicateRoundNames =
-    new Set(rounds.map((round) => round.name)).size !== rounds.length;
-  const populatedFwPrimers = rounds
-    .map((round) => round.fwPrimer)
-    .filter(Boolean);
-  const duplicateMultiplexedPrimers =
-    !perRound &&
-    new Set(populatedFwPrimers).size !== populatedFwPrimers.length;
-  const allRoundSources = rounds.flatMap((round) => round.sources);
-  const localSourceObjects = allRoundSources.flatMap((source) => source.file ? [source.file] : []);
-  const driveSourceIds = allRoundSources.flatMap((source) => source.driveRef ? [source.driveRef.id] : []);
-  const duplicatePerRoundSources =
-    new Set(localSourceObjects).size !== localSourceObjects.length ||
-    new Set(driveSourceIds).size !== driveSourceIds.length;
-  const allRoundsValid = !duplicateRoundNames && !duplicateMultiplexedPrimers && !duplicatePerRoundSources && rounds.every(
-    (r) =>
-      validateRoundName(r.name) == null &&
-      validatePrimer(r.fwPrimer, "Forward") == null &&
-      validatePrimer(r.rvPrimer, "Reverse") == null &&
-      // In per-round mode, every round must have a FASTQ bound to it —
-      // either local file OR drive ref.
-      (!perRound || r.sources.some((source) => source.file != null || source.driveRef != null)),
-  );
-  const allRoundsHaveCds = rounds.every((round) =>
-    round.cdsStart != null && round.cdsEnd != null && round.cdsEnd >= round.cdsStart &&
-    (round.cdsEnd - round.cdsStart + 1) % 3 === 0
-  );
+  const sourceErrors = cdnaSourceErrors(state);
+  const previewReady = refValid && sourceErrors.length === 0 && cdnaPrimerErrors(state).length === 0;
+  const errors = [...new Set([...sourceErrors, ...cdnaDesignErrors(state)])];
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -84,24 +82,26 @@ export function ConfigureStep() {
         <CardHeader>
           <CardTitle>Reference sequence</CardTitle>
           <CardDescription>
-            5'→3' DNA. Used below to align each round's primers and pick CDS bounds.
-            Non-ACGTN characters are stripped automatically.
+            Paste the reference strand of deoxyribonucleic acid (DNA) in the 5′ to 3′ direction.
+            A FASTA record can include one header line beginning with &gt;. Only the bases A, C, G, T and N are kept.
+            The coding sequence (CDS) is the stretch of DNA that encodes your peptide. Once the primers are
+            aligned, choose the first and last bases you want RoundLens to translate for each round.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <Textarea
-            value={referenceSeq}
-            onChange={(e) =>
-              setReferenceSeq(sanitizeDna(e.target.value, LIMITS.REFERENCE_MAX))
-            }
+            value={invalidReference ?? referenceSeq}
+            onChange={(e) => {
+              referenceRevision.current += 1;
+              applyReference(e.target.value);
+            }}
             placeholder="Paste sequence here (ACGTN only)…"
             className="font-mono text-xs min-h-[120px]"
             spellCheck={false}
-            maxLength={LIMITS.REFERENCE_MAX}
           />
           <div className="flex items-center justify-between text-xs">
             <span className={refValid ? "text-muted-foreground" : "text-destructive"}>
-              {referenceSeq.length} bp{refError ? ` — ${refError}` : ""}
+              {referenceStatus}
             </span>
             <div>
               <Button
@@ -120,6 +120,7 @@ export function ConfigureStep() {
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) onFasta(f);
+                  e.currentTarget.value = "";
                 }}
               />
             </div>
@@ -151,7 +152,7 @@ export function ConfigureStep() {
             >
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
-                  <Badge variant="outline">#{i}</Badge>
+                  <Badge variant="outline" translate="no">{`#${i}`}</Badge>
                   <div>
                     <Input
                       value={r.name}
@@ -173,7 +174,7 @@ export function ConfigureStep() {
               </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 <div>
-                  <Label className="text-xs">Forward primer (5'→3', incl. barcode)</Label>
+                  <Label className="text-xs">Forward primer (5′ to 3′, including the barcode)</Label>
                   <Input
                     value={r.fwPrimer}
                     onChange={(e) =>
@@ -193,7 +194,7 @@ export function ConfigureStep() {
                   })()}
                 </div>
                 <div>
-                  <Label className="text-xs">Reverse primer (5'→3', anti-sense)</Label>
+                  <Label className="text-xs">Reverse primer (5′ to 3′, antisense strand)</Label>
                   <Input
                     value={r.rvPrimer}
                     onChange={(e) =>
@@ -215,25 +216,13 @@ export function ConfigureStep() {
               </div>
             </div>
           ))}
-          {duplicateRoundNames && (
-            <p className="text-xs text-destructive">
-              Round names must be unique because they become result-table keys.
-            </p>
-          )}
-          {duplicateMultiplexedPrimers && (
-            <p className="text-xs text-destructive">
-              Multiplexed rounds need distinct forward primers; identical primers make assignment ambiguous.
-            </p>
-          )}
-          {duplicatePerRoundSources && (
-            <p className="text-xs text-destructive">
-              The same local file object or Drive file ID cannot be assigned to more than one round.
-            </p>
-          )}
         </CardContent>
       </Card>
 
-      {refValid && allRoundsValid ? <PreviewStep embedded /> : null}
+      {previewReady && <PreviewStep embedded />}
+      {errors.length > 0 && <ul className="space-y-1 text-sm text-destructive">
+        {errors.map((error) => <li key={error}>{error}</li>)}
+      </ul>}
 
       <div className="flex justify-between">
         <Button variant="ghost" onClick={goPrev}>
@@ -241,7 +230,7 @@ export function ConfigureStep() {
         </Button>
         <Button
           size="lg"
-          disabled={!refValid || !allRoundsValid || !allRoundsHaveCds}
+          disabled={errors.length > 0}
           onClick={goNext}
         >
           Continue to Analyze <ArrowRight className="ml-1.5 h-4 w-4" />
@@ -255,9 +244,11 @@ const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
 const API_KEY = import.meta.env.VITE_GOOGLE_API_KEY as string | undefined;
 
 export function RoundFilePicker({
+  roundId,
   sources,
   onChange,
 }: {
+  roundId: string;
   sources: CdnaRoundSource[];
   onChange: (sources: CdnaRoundSource[]) => void;
 }) {
@@ -268,11 +259,14 @@ export function RoundFilePicker({
   const driveConfigured = !!(CLIENT_ID && API_KEY);
   const driveSignedIn = isDriveSignedIn();
   const actualCount = sources.filter((source) => source.file || source.driveRef).length;
+  const atFileLimit = actualCount >= LIMITS.FASTQ_FILES_MAX;
 
   const attach = (
     incoming: Array<{ file: File | null; driveRef: DriveFileRef | null }>,
-  ): CdnaRoundSource[] => {
-    const next = sources.map((source) => ({ ...source }));
+  ) => {
+    const latest = useRunStore.getState().rounds.find((round) => round.id === roundId);
+    if (!latest) return;
+    const next = latest.sources.map((source) => ({ ...source }));
     const unmatched: typeof incoming = [];
     for (const source of incoming) {
       const name = source.file?.name ?? source.driveRef?.name ?? "";
@@ -291,18 +285,25 @@ export function RoundFilePicker({
         expectedFileName: null,
       });
     }
-    return next.slice(0, LIMITS.FASTQ_FILES_MAX);
+    if (next.length > LIMITS.FASTQ_FILES_MAX) setWarning("The round file limit was reached. Excess selections were rejected.");
+    onChange(next.slice(0, LIMITS.FASTQ_FILES_MAX));
   };
 
-  const handleLocal = async (files: File[]) => {
+  const handleLocal = (files: File[]) => useRunStore.getState().withSourceCheck(async (current) => {
     setError(null);
     setWarning(null);
     const accepted: File[] = [];
     const issues: string[] = [];
+    const remaining = Math.max(0, LIMITS.FASTQ_FILES_MAX - actualCount);
     for (const file of files) {
+      if (accepted.length >= remaining) {
+        issues.push(`${file.name}: round file limit is ${LIMITS.FASTQ_FILES_MAX.toLocaleString()}.`);
+        continue;
+      }
       const sync = validateFastqFileSync(file);
       if (!sync.ok) { issues.push(`${file.name}: ${sync.reason ?? "File rejected."}`); continue; }
       const peek = await peekFastq(file);
+      if (!current()) return;
       if (!peek.ok && peek.level === "error") {
         issues.push(`${file.name}: ${peek.reason ?? "File rejected."}`);
         continue;
@@ -311,10 +312,10 @@ export function RoundFilePicker({
       accepted.push(file);
     }
     if (issues.length) setWarning(issues.join(" "));
-    if (accepted.length) onChange(attach(accepted.map((file) => ({ file, driveRef: null }))));
-  };
+    if (accepted.length) attach(accepted.map((file) => ({ file, driveRef: null })));
+  });
 
-  const handleDrive = async () => {
+  const handleDrive = () => useRunStore.getState().withSourceCheck(async (current) => {
     setError(null);
     setWarning(null);
     if (!CLIENT_ID || !API_KEY) {
@@ -339,51 +340,55 @@ export function RoundFilePicker({
         apiKey: API_KEY,
         appId: projectNumber,
       });
-      if (picked.length === 0) return;
+      if (!current() || picked.length === 0) return;
       const accepted: DriveFileRef[] = [];
       const rejected: string[] = [];
+      const remaining = Math.max(0, LIMITS.FASTQ_FILES_MAX - actualCount);
       for (const file of picked) {
         const check = validateDriveFastqRef(file);
         if (!check.ok) rejected.push(`${file.name || "(unnamed file)"}: ${check.reason}`);
-        else accepted.push({ id: file.id, name: file.name, sizeBytes: file.sizeBytes });
+        else if (accepted.length >= remaining) {
+          rejected.push(`${file.name || "(unnamed file)"}: round file limit is ${LIMITS.FASTQ_FILES_MAX.toLocaleString()}.`);
+        } else accepted.push({ id: file.id, name: file.name, sizeBytes: file.sizeBytes });
       }
       if (rejected.length) setWarning(rejected.join(" "));
-      if (accepted.length) onChange(attach(accepted.map((driveRef) => ({ file: null, driveRef }))));
+      if (accepted.length) attach(accepted.map((driveRef) => ({ file: null, driveRef })));
     } catch (e) {
       setError(`Drive pick failed: ${(e as Error).message}`);
     } finally {
       setDrivePicking(false);
     }
-  };
+  });
 
   return (
     <div className="rounded-md border bg-muted/30 p-3">
-      <Label className="text-xs">FASTQ technical shards for this round</Label>
+      <Label className="text-xs">Sequencing files for this round (FASTQ)</Label>
       <div className="mt-1.5 flex flex-wrap items-center gap-2">
         <Button
           type="button"
           variant={actualCount === 0 ? "default" : "outline"}
           size="sm"
+          disabled={atFileLimit}
           onClick={() => inputRef.current?.click()}
         >
           <FileUp className="mr-1.5 h-3.5 w-3.5" />
-          Add local shard(s)…
+          Add local files…
         </Button>
         {driveConfigured && (
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={!driveSignedIn || drivePicking}
+            disabled={!driveSignedIn || drivePicking || atFileLimit}
             onClick={() => void handleDrive()}
             title={
               driveSignedIn
-                ? "Pick a FASTQ from your Google Drive"
+                ? "Select a sequencing file from Google Drive"
                 : "Sign in from Inputs first to enable Drive picking"
             }
           >
             <Cloud className="mr-1.5 h-3.5 w-3.5" />
-            {drivePicking ? "Opening…" : "Add Drive shard(s)…"}
+            {drivePicking ? "Opening…" : "Add Drive files…"}
           </Button>
         )}
         <input
@@ -405,6 +410,7 @@ export function RoundFilePicker({
               : "No shard bound"}
           </span>
         )}
+        {atFileLimit && <span className="text-xs text-muted-foreground">Maximum reached: {LIMITS.FASTQ_FILES_MAX.toLocaleString()} shards for this round.</span>}
       </div>
       {sources.length > 0 && <div className="mt-2 space-y-1">
         {sources.map((source) => {
@@ -413,11 +419,13 @@ export function RoundFilePicker({
           return <div key={source.id} className="flex items-center justify-between gap-2 rounded bg-background px-2 py-1 text-xs">
             <span className="min-w-0 truncate font-mono">
               {source.driveRef ? <Cloud className="mr-1 inline-block h-3 w-3 text-primary" /> : null}
-              {actual ?? source.expectedFileName ?? "Unselected shard"}
-              {actual ? ` · ${source.file ? formatBytes(source.file.size) : source.driveRef?.sizeBytes != null ? formatBytes(source.driveRef.sizeBytes) : "size unknown"}` : " · select file"}
-              {mismatch ? ` · expected ${source.expectedFileName}` : ""}
+              {actual || source.expectedFileName
+                ? <span translate="no">{actual ?? source.expectedFileName}</span>
+                : <span>Unselected shard</span>}
+              <span>{actual ? ` · ${source.file ? formatBytes(source.file.size) : source.driveRef?.sizeBytes != null ? formatBytes(source.driveRef.sizeBytes) : "size unknown"}` : " · select file"}</span>
+              {mismatch && <span> · expected <span translate="no">{source.expectedFileName}</span></span>}
             </span>
-            <Button type="button" size="sm" variant="ghost" onClick={() => {
+            <Button aria-label={`Remove ${actual ?? source.expectedFileName ?? "unselected shard"}`} type="button" size="sm" variant="ghost" onClick={() => {
               onChange(sources.flatMap((item) => item.id !== source.id
                 ? [item]
                 : item.expectedFileName

@@ -1,4 +1,4 @@
-// Port of 01_scripts/app.py:run_preview. Pure: takes the reference sequence,
+// Port of the original desktop preview routine. Pure: takes the reference sequence,
 // the user's primer/round definitions, and an estimated read length;
 // returns one PreviewResult per round describing where its CDS can live.
 // The UI renders the raw visible sequence with per-base CDS highlighting.
@@ -52,7 +52,7 @@ export function runPreview(
         visibleSeq: "",
         distanceToRv: null,
         readCapacity: estimatedReadLength - fw.length,
-        message: `Fw primer 3'-end (${fwAnchor}) not found in reference.`,
+        message: `The reference does not contain the forward primer’s final bases (${fwAnchor}).`,
       });
       continue;
     }
@@ -63,13 +63,17 @@ export function runPreview(
     const rcRvAnchor = rcRvFull.length >= ANCHOR_LEN ? rcRvFull.slice(0, ANCHOR_LEN) : rcRvFull;
     const matchRv = refUpper.indexOf(rcRvAnchor, startPos);
     if (matchRv === -1) {
+      const readCapacity = Math.max(0, estimatedReadLength - fw.length);
       out.push({
         roundId: r.id,
         status: "rv-missing",
-        visibleSeq: "",
+        // The production adaptive path uses the Fw anchor and configured CDS
+        // coordinates; it does not require the Rv anchor. Keep this preview
+        // usable, but surface the missing design cross-check as a warning.
+        visibleSeq: refUpper.slice(startPos, startPos + readCapacity),
         distanceToRv: null,
-        readCapacity: estimatedReadLength - fw.length,
-        message: `Rv anchor (${rcRvAnchor}) not found in reference after Fw anchor.`,
+        readCapacity,
+        message: `The reverse primer’s expected anchor (${rcRvAnchor}) is missing after the forward primer. The analysis can use the forward primer to locate the coding sequence. Verify the reference and reverse primer before running.`,
       });
       continue;
     }
@@ -85,8 +89,8 @@ export function runPreview(
       distanceToRv: distToRv,
       readCapacity,
       message: fullReadThrough
-        ? `Read covers the full region (${distToRv} bp ≤ ${readCapacity} bp capacity).`
-        : `Read is truncated: ${distToRv} bp distance exceeds ${readCapacity} bp capacity.`,
+        ? `The read can cover all ${distToRv} bases between the primer anchors.`
+        : `The primer anchors are ${distToRv} bases apart. The read can cover ${readCapacity} bases after the forward primer.`,
     });
   }
 

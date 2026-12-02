@@ -1,6 +1,6 @@
-import { expect, test, type Download, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { collectFiveDownloads } from "./downloads";
 import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -11,26 +11,7 @@ async function importConfig(page: Page, relativePath: string): Promise<void> {
   await page.locator('input[type="file"][accept*="application/json"]').setInputFiles(
     resolve(MOCK_ROOT, relativePath),
   );
-  await expect(page.getByText(/Locked config imported/)).toBeVisible();
-}
-
-async function collectFiveDownloads(page: Page): Promise<Map<string, Buffer>> {
-  const downloads: Download[] = [];
-  const listener = (download: Download) => downloads.push(download);
-  page.on("download", listener);
-  try {
-    await page.getByRole("button", { name: "Download all" }).click();
-    await expect.poll(() => downloads.length, { timeout: 30_000 }).toBe(5);
-    const files = new Map<string, Buffer>();
-    for (const download of downloads) {
-      const path = await download.path();
-      if (!path) throw new Error(`Browser did not retain ${download.suggestedFilename()}.`);
-      files.set(download.suggestedFilename(), await readFile(path));
-    }
-    return files;
-  } finally {
-    page.off("download", listener);
-  }
+  await expect(page.getByText(/(?:Project|Locked) config imported/i)).toBeVisible();
 }
 
 function artifact(files: Map<string, Buffer>, suffix: string): Buffer {
@@ -39,7 +20,7 @@ function artifact(files: Map<string, Buffer>, suffix: string): Buffer {
   return match[1];
 }
 
-test("browser NGS fault audit preserves intended QC buckets and accepted special sequences", async ({ page }) => {
+test("browser NGS fault audit preserves intended QC buckets and accepted special sequences", async ({ page, browserName }) => {
   test.skip(!HAS_LOCAL_AUDIT_DATA, "Outer mock_data directory is intentionally local and was not generated.");
   test.setTimeout(180_000);
 
@@ -54,7 +35,7 @@ test("browser NGS fault audit preserves intended QC buckets and accepted special
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible({ timeout: 120_000 });
   await expect(page.getByText("76", { exact: true }).first()).toBeVisible();
 
-  const files = await collectFiveDownloads(page);
+  const files = await collectFiveDownloads(page, browserName === "webkit");
   const stats = JSON.parse(artifact(files, "_run_stats.json").toString("utf8"));
   expect(stats.global_unassigned).toBe(24);
   expect(stats.unassigned_breakdown).toEqual({
@@ -89,7 +70,7 @@ test("browser NGS fault audit preserves intended QC buckets and accepted special
   expect(combination.equals(Buffer.from(master))).toBe(true);
 });
 
-test("browser Nanopore fault audit exports exact codons, indel QC, rescue and deduplication", async ({ page }) => {
+test("browser Nanopore fault audit exports exact codons, indel QC, rescue and deduplication", async ({ page, browserName }) => {
   test.skip(!HAS_LOCAL_AUDIT_DATA, "Outer mock_data directory is intentionally local and was not generated.");
   test.setTimeout(240_000);
 
@@ -115,7 +96,7 @@ test("browser Nanopore fault audit exports exact codons, indel QC, rescue and de
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible({ timeout: 180_000 });
   await expect(page.getByText("66", { exact: true }).first()).toBeVisible();
 
-  const files = await collectFiveDownloads(page);
+  const files = await collectFiveDownloads(page, browserName === "webkit");
   const stats = JSON.parse(artifact(files, "_run_stats.json").toString("utf8"));
   const selectedCodons = ["GTT", "TTG", "TGG"];
   for (let roundIndex = 0; roundIndex < 3; roundIndex++) {

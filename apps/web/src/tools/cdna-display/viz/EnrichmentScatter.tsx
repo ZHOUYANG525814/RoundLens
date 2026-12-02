@@ -160,7 +160,7 @@ function ScatterTooltip({
   if (!p) return null;
   return (
     <div className="rounded-md border bg-background/95 px-2.5 py-2 text-[11px] shadow-md backdrop-blur-sm">
-      <div className="break-all font-mono text-xs font-semibold text-foreground">{p.peptide}</div>
+      <div translate="no" className="break-all font-mono text-xs font-semibold text-foreground">{p.peptide}</div>
       <div className="mt-1 space-y-0.5 text-muted-foreground">
         <div>
           log₁₀(earlier) ={" "}

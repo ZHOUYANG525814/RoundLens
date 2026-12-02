@@ -72,6 +72,7 @@ export function MethodsCard({
     <Card className={className}>
       <button
         type="button"
+        aria-expanded={open}
         onClick={() => setOpen((v) => !v)}
         className="w-full text-left transition hover:bg-muted/40"
       >
@@ -79,11 +80,10 @@ export function MethodsCard({
           <div>
             <CardTitle className="flex items-center gap-1.5 text-base">
               {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-              Methods &amp; column reference
+              <span>Methods &amp; column reference</span>
             </CardTitle>
             <CardDescription className="ml-5 text-xs">
-              Formulas, statistical model, and per-column definitions for the downloadable CSV.
-              Same content lands in the downloaded QC_Summary_Report.txt.
+              The quality control report explains the same formulas, statistical model and column definitions as this reference.
             </CardDescription>
           </div>
         </CardHeader>
@@ -134,7 +134,7 @@ function LibraryMedianBlock({ data }: { data: Record<string, number> }) {
       </div>
       <p className="mb-2 text-[11px] text-muted-foreground/90">
         Values far from zero flag a systematic library-wide shift. A median more negative than
-        −1 flags the dropout regime where the <code className="font-mono">Centered_*</code>{" "}
+        −1 flags the dropout regime where the <code translate="no" className="font-mono">Centered_*</code>{" "}
         score over-corrects toward enrichment.
       </p>
       <dl className="space-y-0.5">
@@ -142,7 +142,7 @@ function LibraryMedianBlock({ data }: { data: Record<string, number> }) {
           const flagged = val < -1 || val > 1;
           return (
             <div key={key} className="flex items-center justify-between gap-2">
-              <dt className="break-all font-mono text-[11px] text-muted-foreground">{key}</dt>
+              <dt translate="no" className="break-all font-mono text-[11px] text-muted-foreground">{key}</dt>
               <dd className="flex items-center gap-1 font-mono tabular-nums">
                 <span className={flagged ? "text-warning" : "text-foreground"}>
                   {val.toFixed(3)}
@@ -167,7 +167,7 @@ function HitCountsBlock({
   return (
     <div className="rounded-md border bg-muted/20 p-3">
       <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-        FDR hit counts (this run)
+        Hit counts by false discovery rate (FDR)
       </div>
       <table className="w-full font-mono">
         <thead>
@@ -178,7 +178,7 @@ function HitCountsBlock({
             <th className="py-1 pl-2 text-right">total</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody translate="no">
           {data.map((h) => (
             <tr key={h.label} className="border-b last:border-b-0">
               <td className="py-1 pr-2 text-foreground">{h.label}</td>
@@ -202,7 +202,7 @@ function MethodChoices({ doc, pseudocount }: { doc: MethodsDocument; pseudocount
         Method choices
       </div>
       <dl className="space-y-0.5">
-        <Row label="Pseudocount (RPM)" value={(pseudocount ?? doc.pseudocount).toFixed(2)} />
+        <Row label="Pseudocount (reads per million)" value={(pseudocount ?? doc.pseudocount).toFixed(2)} />
         <Row label="P-value test" value={doc.pvalueMethod} />
         <Row label="Multiple testing" value={doc.fdrMethod} />
         <Row label="Centering scheme" value={doc.centeringMethod} />
@@ -240,10 +240,10 @@ function Section({
       <ul className="space-y-3">
         {columns.map((col) => (
           <li key={col.name} className="rounded-md border bg-background/50 p-2.5">
-            <div className="mb-1 font-mono text-sm font-semibold text-foreground">{col.name}</div>
+            <div translate="no" className="mb-1 font-mono text-sm font-semibold text-foreground">{col.name}</div>
             <div className="text-foreground/90">{col.summary}</div>
             {col.formula ? (
-              <pre className="mt-2 overflow-x-auto rounded-sm bg-muted/60 px-2 py-1.5 font-mono text-[11px] text-foreground">
+              <pre translate="no" className="mt-2 overflow-x-auto rounded-sm bg-muted/60 px-2 py-1.5 font-mono text-[11px] text-foreground">
                 {col.formula}
               </pre>
             ) : null}
@@ -269,25 +269,25 @@ function MLRecipeBlock({
   return (
     <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
       <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-primary">
-        Using this CSV for machine learning
+        Using the results table for machine learning
       </div>
       <p className="mb-2 text-[11px] text-foreground/90">{recipe.description}</p>
       <dl className="mb-2 space-y-0.5 text-[11px]">
         <div className="flex gap-2">
           <dt className="w-20 shrink-0 text-muted-foreground">Input (X)</dt>
-          <dd className="font-mono text-foreground/90">{recipe.inputColumn}</dd>
+          <dd translate="no" className="font-mono text-foreground/90">{recipe.inputColumn}</dd>
         </div>
         <div className="flex gap-2">
           <dt className="w-20 shrink-0 text-muted-foreground">Target (y)</dt>
-          <dd className="font-mono text-foreground/90">{recipe.targetColumn}</dd>
+          <dd translate="no" className="font-mono text-foreground/90">{recipe.targetColumn}</dd>
         </div>
         <div className="flex gap-2">
           <dt className="w-20 shrink-0 text-muted-foreground">Weight (w)</dt>
-          <dd className="font-mono text-foreground/90">{recipe.weightExpr}</dd>
+          <dd translate="no" className="font-mono text-foreground/90">{recipe.weightExpr}</dd>
         </div>
       </dl>
       {recipe.snippet ? (
-        <pre className="overflow-x-auto rounded-sm bg-muted/60 px-2 py-1.5 font-mono text-[10px] leading-relaxed text-foreground">
+        <pre translate="no" className="overflow-x-auto rounded-sm bg-muted/60 px-2 py-1.5 font-mono text-[10px] leading-relaxed text-foreground">
           {recipe.snippet}
         </pre>
       ) : null}

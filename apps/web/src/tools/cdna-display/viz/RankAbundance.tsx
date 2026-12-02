@@ -170,7 +170,7 @@ export function RankAbundance({ countsByRound, totalsByRound, roundNames }: Prop
                 className="inline-block h-2 w-2 rounded-full"
                 style={{ backgroundColor: PALETTE[i % PALETTE.length] }}
               />
-              <span className="font-medium">{s.round}</span>
+              <span translate="no" className="font-medium">{s.round}</span>
             </div>
             <div className="mt-1 grid grid-cols-3 gap-1 text-[10px]">
               <div className="text-muted-foreground">Gini</div>

@@ -30,23 +30,37 @@ export interface TargetedExportSnapshot {
 }
 
 export const TARGETED_EXPORT_FILES = [
-  ["Master_Enrichment_Matrix.csv.gz", "Complete per-target amino-acid count, RPM, round-to-baseline enrichment, variance and FDR matrix"],
-  ["Combination_Enrichment_Matrix.csv.gz", "For 2+ targets, all target amino acids concatenated in confirmed target order and analyzed as one linked combination"],
-  ["run_stats.json", "Machine-readable configuration, file QC, filter funnel, target callability and provenance"],
-  ["QC_Summary_Report.txt", "Human-readable QC logic, abnormal-event handling, formulas and caveats"],
-  ["locked_config.json", "Re-runnable configuration without sequencing files, paths, Drive IDs or credentials"],
+  ["Master_Enrichment_Matrix.csv.gz", "Amino acid counts, reads per million, enrichment, variance and false discovery rate at each target", "master"],
+  ["Combination_Enrichment_Matrix.csv.gz", "Linked amino acid combinations in the selected target order when two or more targets are present", "combination"],
+  ["run_stats.json", "Configuration, file quality checks, filter counts and coverage at each target", "runStats"],
+  ["QC_Summary_Report.txt", "Quality control rules, formulas and interpretation", "qcReport"],
+  ["locked_config.json", "Settings for repeating the analysis with the same sequencing files", "config"],
 ] as const;
 
-export async function exportTargetedOutcome(outcome: TargetedNanoporeOutcome, snapshot: TargetedExportSnapshot): Promise<void> {
+export type TargetedArtifactKey = (typeof TARGETED_EXPORT_FILES)[number][2];
+
+export async function exportTargetedOutcome(
+  outcome: TargetedNanoporeOutcome,
+  snapshot: TargetedExportSnapshot,
+  selected?: TargetedArtifactKey,
+): Promise<void> {
   const base = sanitize(snapshot.projectName || "nanopore_run");
   const downloads: Array<[Blob, string]> = [];
-  await addGzip(downloads, outcome.perSiteCsvBlob, `${base}_Master_Enrichment_Matrix.csv.gz`);
-  await addGzip(downloads, outcome.haplotypeCsvBlob, `${base}_Combination_Enrichment_Matrix.csv.gz`);
-  downloads.push(
-    [jsonBlob(buildRunStats(outcome, snapshot)), `${base}_run_stats.json`],
-    [textBlob(buildTargetedQcReport(outcome, snapshot), "text/plain;charset=utf-8"), `${base}_QC_Summary_Report.txt`],
-    [jsonBlob(buildLockedConfig(snapshot)), `${base}_locked_config.json`],
-  );
+  if (!selected || selected === "master") {
+    await addGzip(downloads, outcome.perSiteCsvBlob, `${base}_Master_Enrichment_Matrix.csv.gz`);
+  }
+  if (!selected || selected === "combination") {
+    await addGzip(downloads, outcome.haplotypeCsvBlob, `${base}_Combination_Enrichment_Matrix.csv.gz`);
+  }
+  if (!selected || selected === "runStats") {
+    downloads.push([jsonBlob(buildRunStats(outcome, snapshot)), `${base}_run_stats.json`]);
+  }
+  if (!selected || selected === "qcReport") {
+    downloads.push([textBlob(buildTargetedQcReport(outcome, snapshot), "text/plain;charset=utf-8"), `${base}_QC_Summary_Report.txt`]);
+  }
+  if (!selected || selected === "config") {
+    downloads.push([jsonBlob(buildLockedConfig(snapshot)), `${base}_locked_config.json`]);
+  }
   for (const [blob, name] of downloads) downloadBlob(blob, name);
 }
 

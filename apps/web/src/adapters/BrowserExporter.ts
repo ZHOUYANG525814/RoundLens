@@ -29,12 +29,14 @@ import {
 } from "../lib/validation";
 
 export const CDNA_EXPORT_FILES = [
-  ["Master_Enrichment_Matrix.csv.gz", "Full peptide count, RPM and enrichment matrix"],
-  ["Combination_Enrichment_Matrix.csv.gz", "Full-length peptide combinations; for short-read NGS the complete translated CDS is the combination key"],
-  ["run_stats.json", "Per-round demultiplex and QC counts"],
-  ["QC_Summary_Report.txt", "Human-readable summary, methods and column reference"],
-  ["locked_config.json", "Re-runnable settings without sequencing files, paths, Drive IDs or credentials"],
+  ["Master_Enrichment_Matrix.csv.gz", "Peptide counts, reads per million and enrichment statistics", "master"],
+  ["Combination_Enrichment_Matrix.csv.gz", "Full-length peptide combinations. In this workflow each peptide represents the complete coding sequence.", "combination"],
+  ["run_stats.json", "Read assignment and quality control counts for each round", "runStats"],
+  ["QC_Summary_Report.txt", "Summary, methods and column definitions", "qcReport"],
+  ["locked_config.json", "Settings for repeating the analysis with the same sequencing files", "config"],
 ] as const;
+
+export type CdnaArtifactKey = (typeof CDNA_EXPORT_FILES)[number][2];
 
 export interface CdnaExportSnapshot {
   projectName: string;
@@ -74,6 +76,7 @@ export interface ExportOptions {
    *  (`pd.read_csv("file.csv.gz")`). Typical compression ratio: ~6× for
    *  the enrichment matrix's repeated round names + numeric patterns. */
   gzipCsv?: boolean;
+  artifact?: CdnaArtifactKey;
 }
 
 export async function exportOutcome(
@@ -82,35 +85,27 @@ export async function exportOutcome(
 ): Promise<void> {
   const base = sanitizeFilename(opts.projectName || "cdna_run");
 
-  if (outcome.csvBlob) {
-    if (opts.gzipCsv) {
-      const gz = await gzipBlob(outcome.csvBlob);
-      downloadBlob(gz, `${base}_Master_Enrichment_Matrix.csv.gz`);
-      // In cDNA-display NGS each accepted read already resolves one complete
-      // translated CDS. The full peptide is therefore the combination key;
-      // reuse the compressed bytes instead of recalculating identical stats.
-      downloadBlob(gz, `${base}_Combination_Enrichment_Matrix.csv.gz`);
-    } else {
-      // Already a Blob coming back from the worker — download directly,
-      // no re-clone.
-      downloadBlob(outcome.csvBlob, `${base}_Master_Enrichment_Matrix.csv`);
-      downloadBlob(outcome.csvBlob, `${base}_Combination_Enrichment_Matrix.csv`);
-    }
+  const selected = opts.artifact;
+  const snapshot = useRunStore.getState();
+
+  if (outcome.csvBlob && (!selected || selected === "master" || selected === "combination")) {
+    // Both short-read matrices use the complete translated peptide as their key.
+    const blob = opts.gzipCsv ? await gzipBlob(outcome.csvBlob) : outcome.csvBlob;
+    const extension = opts.gzipCsv ? ".csv.gz" : ".csv";
+    if (!selected || selected === "master") downloadBlob(blob, `${base}_Master_Enrichment_Matrix${extension}`);
+    if (!selected || selected === "combination") downloadBlob(blob, `${base}_Combination_Enrichment_Matrix${extension}`);
   }
-  downloadBlob(
-    new Blob([outcome.runStatsJson], { type: "application/json" }),
-    `${base}_run_stats.json`,
-  );
-  downloadBlob(
-    new Blob([buildQcReport(outcome, opts.projectName)], { type: "text/plain;charset=utf-8" }),
-    `${base}_QC_Summary_Report.txt`,
-  );
-  downloadBlob(
-    new Blob([JSON.stringify(buildCdnaLockedConfig(useRunStore.getState()), null, 2)], {
-      type: "application/json",
-    }),
-    `${base}_locked_config.json`,
-  );
+  if (!selected || selected === "runStats") {
+    downloadBlob(new Blob([outcome.runStatsJson], { type: "application/json" }), `${base}_run_stats.json`);
+  }
+  if (!selected || selected === "qcReport") {
+    const report = buildQcReport(outcome, opts.projectName, snapshot);
+    downloadBlob(new Blob([report], { type: "text/plain;charset=utf-8" }), `${base}_QC_Summary_Report.txt`);
+  }
+  if (!selected || selected === "config") {
+    const config = JSON.stringify(buildCdnaLockedConfig(snapshot), null, 2);
+    downloadBlob(new Blob([config], { type: "application/json" }), `${base}_locked_config.json`);
+  }
 }
 
 /** Build a reproducible NGS configuration without retaining any read bytes,
@@ -353,7 +348,7 @@ function fastqFilename(value: unknown, label: string): string {
 // diversity) and 3 (top-20 candidates) need the analyzer rows, which we don't
 // transfer across the worker boundary yet; skipped here, fold in when the
 // browser UI starts surfacing per-peptide views.
-export function buildQcReport(outcome: PipelineOutcome, projectName: string): string {
+export function buildQcReport(outcome: PipelineOutcome, projectName: string, s: CdnaExportSnapshot = useRunStore.getState()): string {
   const lines: string[] = [];
   const sep = "=".repeat(85);
   lines.push(sep);
@@ -404,7 +399,6 @@ export function buildQcReport(outcome: PipelineOutcome, projectName: string): st
   // Append the static column documentation + the per-run parameters so the
   // QC_Summary_Report.txt artifact is self-contained: a user opening just
   // this file can understand every column in the CSV without other context.
-  const s = useRunStore.getState();
   const settings: Array<{ label: string; value: string }> = [
     { label: "Pipeline mode", value: s.pipelineMode },
     { label: "WASM scoring", value: s.useWasm ? "on" : "off" },

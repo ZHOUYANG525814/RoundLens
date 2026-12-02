@@ -9,9 +9,9 @@ export const tools: ReadonlyArray<ToolRegistration> = [
   {
     id: "cdna-display",
     name: "RoundLens",
-    shortName: "NGS",
+    shortName: "Next-generation sequencing (NGS)",
     description:
-      "Demultiplex + enrichment of cDNA/mRNA-display NGS selection rounds, streamed in-browser.",
+      "Count peptides and compare their enrichment across selection rounds using short sequencing reads.",
     icon: Dna,
     load: () => import("./cdna-display").then((module) => module.cdnaDisplayTool),
   },
@@ -20,7 +20,7 @@ export const tools: ReadonlyArray<ToolRegistration> = [
     name: "RoundLens",
     shortName: "Nanopore",
     description:
-      "Full-amplicon QC and Round 0-normalized enrichment for researcher-defined target codons.",
+      "Check full-length reads and compare target codons with their abundance in Round 0.",
     icon: ScanLine,
     load: () => import("./nanopore-targeted").then((module) => module.nanoporeTool),
   },

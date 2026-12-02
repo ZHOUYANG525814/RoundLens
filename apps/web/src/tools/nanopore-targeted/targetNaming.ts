@@ -9,7 +9,7 @@ export function aminoAcidTargetLabel(referenceInput: string, cdsStart1: number, 
   const reference = normalizeReference(referenceInput);
   const delta = ntStart1 - cdsStart1;
   if (!Number.isInteger(cdsStart1) || !Number.isInteger(ntStart1) || delta < 0 || delta % 3 !== 0 || ntStart1 + 1 >= reference.length) {
-    throw new Error(`Target nt ${ntStart1} is not a complete CDS codon.`);
+    throw new Error(`The target at nucleotide ${ntStart1} must start a complete codon in the coding sequence.`);
   }
   const aaPosition = delta / 3 + 1;
   const wtDna = reference.slice(ntStart1 - 1, ntStart1 + 2);

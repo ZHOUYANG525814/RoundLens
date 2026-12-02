@@ -4,7 +4,7 @@ import { useRunStore } from "@/state/useRunStore";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { CDNA_EXPORT_FILES, exportOutcome } from "@/adapters/BrowserExporter";
+import { CDNA_EXPORT_FILES, exportOutcome, type CdnaArtifactKey } from "@/adapters/BrowserExporter";
 import { FilterFunnelSankey } from "@/tools/cdna-display/viz/FilterFunnelSankey";
 import { CountHistogram } from "@/tools/cdna-display/viz/CountHistogram";
 import { EnrichmentScatter } from "@/tools/cdna-display/viz/EnrichmentScatter";
@@ -20,24 +20,9 @@ import { LazyMount } from "@/components/LazyMount";
 export function ResultsStep() {
   const state = useRunStore();
   const outcome = state.outcome;
-  if (!outcome) {
-    return (
-      <div className="mx-auto max-w-2xl">
-        <Card>
-          <CardHeader>
-            <CardTitle>No results yet</CardTitle>
-            <CardDescription>Run the pipeline first.</CardDescription>
-          </CardHeader>
-        </Card>
-      </div>
-    );
-  }
-
-  const totalAssigned = Object.values(outcome.statsByRound).reduce((a, s) => a + s.total_assigned, 0);
-  const totalPassed = Object.values(outcome.statsByRound).reduce((a, s) => a + s.passed_qc, 0);
-  const totalReads = totalAssigned + outcome.globalUnassigned;
-  const yieldPct = totalReads > 0 ? (totalPassed / totalReads) * 100 : 0;
-  const elapsed = state.startedAt && state.finishedAt ? (state.finishedAt - state.startedAt) / 1000 : 0;
+  const csvBlob = outcome?.csvBlob;
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   // The CSV crosses the worker boundary as a Blob (cheap structured clone by
   // reference). On multi-GB runs the CSV can total several GB — well past
@@ -50,14 +35,14 @@ export function ResultsStep() {
   const [parsed, setParsed] = useState<StreamCsvResult | null>(null);
   useEffect(() => {
     let cancelled = false;
-    if (outcome.csvBlob) {
+    if (csvBlob) {
       setParsed(null);
       // Phase 6.15.1: matrixLimit dropped 50k → 5k. The matrix only feeds
       // EnrichmentScatter (2k cap), Volcano (1.5k cap), and SequenceLogo
       // (top 100), so 5k is plenty. The Comlink structured-clone return
       // from the worker shrinks ~10× — eliminates the multi-second freeze
       // on result delivery for million-peptide libraries.
-      void parseCsvInCdnaWorker(outcome.csvBlob, {
+      void parseCsvInCdnaWorker(csvBlob, {
         matrixLimit: 5_000,
         topLimit: 20,
       })
@@ -77,7 +62,39 @@ export function ResultsStep() {
     return () => {
       cancelled = true;
     };
-  }, [outcome.csvBlob]);
+  }, [csvBlob]);
+
+  if (!outcome) {
+    return (
+      <div className="mx-auto max-w-2xl">
+        <Card>
+          <CardHeader>
+            <CardTitle>No results yet</CardTitle>
+            <CardDescription>Run the pipeline first.</CardDescription>
+          </CardHeader>
+        </Card>
+      </div>
+    );
+  }
+
+  async function download(artifact?: CdnaArtifactKey) {
+    if (!outcome || exporting) return;
+    setExporting(true);
+    setExportError(null);
+    try {
+      await exportOutcome(outcome, { projectName: state.projectName, gzipCsv: true, ...(artifact ? { artifact } : {}) });
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : String(error));
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  const totalAssigned = Object.values(outcome.statsByRound).reduce((a, s) => a + s.total_assigned, 0);
+  const totalPassed = Object.values(outcome.statsByRound).reduce((a, s) => a + s.passed_qc, 0);
+  const totalReads = totalAssigned + outcome.globalUnassigned;
+  const yieldPct = totalReads > 0 ? (totalPassed / totalReads) * 100 : 0;
+  const elapsed = state.startedAt && state.finishedAt ? (state.finishedAt - state.startedAt) / 1000 : 0;
 
   // Same three views the dashboard expects; produced together by the
   // streaming parser:
@@ -98,7 +115,7 @@ export function ResultsStep() {
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
       <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <Stat label="Total reads" value={totalReads.toLocaleString()} />
-        <Stat label="Passed QC" value={totalPassed.toLocaleString()} tone={totalPassed > 0 ? "success" : "warning"} />
+        <Stat label="Passed quality control" value={totalPassed.toLocaleString()} tone={totalPassed > 0 ? "success" : "warning"} />
         <Stat label="Yield" value={`${yieldPct.toFixed(2)}%`} tone={totalPassed > 0 ? "success" : "warning"} />
         <Stat label="Unique peptides" value={topPeptides.totalRows.toLocaleString()} />
       </div>
@@ -107,18 +124,24 @@ export function ResultsStep() {
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <div>
             <CardTitle>Downloads</CardTitle>
-            <CardDescription>All artifacts save locally — nothing is uploaded.</CardDescription>
+            <CardDescription>Download the results as compressed comma-separated values (CSV) files, together with the quality control report, run statistics and settings.</CardDescription>
           </div>
-          <Button
-            onClick={() =>
-              void exportOutcome(outcome, { projectName: state.projectName, gzipCsv: true })
-            }
-          >
+          <Button disabled={exporting} onClick={() => void download()}>
             <Download className="mr-1.5 h-4 w-4" /> Download all
           </Button>
         </CardHeader>
         <CardContent>
-          <ul className="text-sm text-muted-foreground space-y-1">{CDNA_EXPORT_FILES.map(([name, description]) => <li key={name}>• <code className="font-mono text-xs">{name}</code> — {description}</li>)}</ul>
+          <ul className="space-y-2 text-sm text-muted-foreground">
+            {CDNA_EXPORT_FILES.map(([name, description, key]) => (
+              <li key={key} className="flex flex-wrap items-center justify-between gap-2">
+                <span><code translate="no" className="font-mono text-xs">{name}</code> — {description}</span>
+                <Button variant="outline" size="sm" disabled={exporting} aria-label={`Download artifact ${key}`} onClick={() => void download(key)}>
+                  <Download className="h-4 w-4" /> Download
+                </Button>
+              </li>
+            ))}
+          </ul>
+          {exportError && <p role="alert" className="mt-2 text-sm text-destructive">{`Could not prepare the download: ${exportError}`}</p>}
           {topPeptides.totalRows > 1_000_000 ? (
             <div className="mt-3 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
               <span className="font-medium text-warning">⚠ </span>
@@ -128,16 +151,16 @@ export function ResultsStep() {
                   {topPeptides.totalRows.toLocaleString()}
                 </span>{" "}
                 rows — Excel truncates at 1,048,576. Use pandas / DuckDB /
-                <code className="font-mono mx-1">zcat … | head</code> instead.
-                Rows are sorted by <code className="font-mono">{topPeptides.sortColumn}</code>{" "}
+                <code translate="no" className="font-mono mx-1">zcat … | head</code> instead.
+                Rows are sorted by <code translate="no" className="font-mono">{topPeptides.sortColumn}</code>{" "}
                 desc, so depleted variants (negative enrichment, important
-                for ML negative training data) live at the bottom of the file
+                for machine learning training data) live at the bottom of the file
                 — see "Bottom 20" table below to confirm they're there.
               </span>
             </div>
           ) : null}
           <p className="mt-3 text-xs text-muted-foreground">
-            Pipeline ran in {elapsed.toFixed(1)}s · {state.useWasm ? "WASM scoring" : "TS scoring"}
+            {`Analysis took ${elapsed.toFixed(1)} seconds using ${state.useWasm ? "WebAssembly" : "TypeScript"} scoring.`}
           </p>
         </CardContent>
       </Card>
@@ -152,11 +175,11 @@ export function ResultsStep() {
         pseudocount={state.pseudocount}
         settings={[
           { label: "Pipeline mode", value: state.pipelineMode },
-          { label: "WASM scoring", value: state.useWasm ? "on" : "off" },
-          { label: "Min mean read Phred", value: `≥ ${state.minMeanPhred.toFixed(1)}` },
-          { label: "Min mean CDS Phred", value: `≥ ${state.minMeanPhredCds.toFixed(1)}` },
+          { label: "WebAssembly scoring", value: state.useWasm ? "on" : "off" },
+          { label: "Minimum mean read quality (Phred score)", value: `≥ ${state.minMeanPhred.toFixed(1)}` },
+          { label: "Minimum mean coding sequence quality (Phred score)", value: `≥ ${state.minMeanPhredCds.toFixed(1)}` },
           { label: "Discard premature stops", value: state.filterStop ? "yes" : "no" },
-          { label: "Enrichment pseudocount (RPM)", value: state.pseudocount.toString() },
+          { label: "Enrichment pseudocount (reads per million)", value: state.pseudocount.toString() },
         ]}
         libraryMedian={outcome.libraryMedianEnrich}
         hitCounts={outcome.hitCounts}
@@ -174,13 +197,13 @@ export function ResultsStep() {
                   <th className="pb-2 pr-4 font-medium">Round</th>
                   <th className="pb-2 pr-4 font-medium text-right">Assigned</th>
                   <th className="pb-2 pr-4 font-medium text-right">Truncated</th>
-                  <th className="pb-2 pr-4 font-medium text-right">Low-Q CDS</th>
+                  <th className="pb-2 pr-4 font-medium text-right">Low coding sequence quality</th>
                   <th className="pb-2 pr-4 font-medium text-right">Stop</th>
                   <th className="pb-2 pr-4 font-medium text-right">Passed</th>
                   <th className="pb-2 font-medium">Yield</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody translate="no">
                 {outcome.roundNames.map((r) => {
                   const s = outcome.statsByRound[r]!;
                   const y = s.total_assigned > 0 ? (s.passed_qc / s.total_assigned) * 100 : 0;
@@ -191,7 +214,7 @@ export function ResultsStep() {
                       <td className="py-2 pr-4 text-right font-mono text-xs">{s.discard_truncated.toLocaleString()}</td>
                       <td
                         className="py-2 pr-4 text-right font-mono text-xs"
-                        title="Read passed the global mean-Phred filter but the CDS region itself was too noisy (B2 fix)."
+                        title="The read met the overall quality threshold, but its coding sequence fell below the required quality score."
                       >
                         {(s.discard_low_quality_cds ?? 0).toLocaleString()}
                       </td>
@@ -236,7 +259,7 @@ export function ResultsStep() {
           <CardHeader>
             <CardTitle>Rank-abundance</CardTitle>
             <CardDescription>
-              Each peptide ranked by RPM, plotted log–log. A straight line ≈
+              Peptides are ranked by reads per million (RPM) on logarithmic axes. A straight line ≈
               power-law (selection has converged on a few dominant peptides);
               a concave curve ≈ log-normal (library is still diverse). The
               Gini coefficient summarises inequality (0 = uniform, 1 = one
@@ -305,8 +328,8 @@ export function ResultsStep() {
           <CardHeader>
             <CardTitle>Enrichment scatter</CardTitle>
             <CardDescription>
-              Each point is one peptide. X = RPM in the earlier round, Y = RPM
-              in the later round (both log-scaled). Points above the dashed
+              Each point is one peptide. Both axes show reads per million (RPM) on a logarithmic scale,
+              with the earlier round on the horizontal axis. Points above the dashed
               y = x line are enriched in the later round. Top 50 hits
               highlighted in red.
             </CardDescription>
@@ -328,11 +351,11 @@ export function ResultsStep() {
             <CardTitle>Volcano plot — statistical significance</CardTitle>
             <CardDescription>
               For each peptide, the analyzer's pre-computed Wald p-value (for
-              the round-vs-first comparison) is shown with Benjamini–Hochberg
-              FDR. For other stepwise pairs we fall back to a one-sided
+              the round-vs-first comparison) is adjusted using the Benjamini–Hochberg
+              false discovery rate (FDR) procedure. For other stepwise pairs we fall back to a one-sided
               Fisher's exact test (or Yates-corrected χ² for large counts).
-              Red points clear both FDR &lt; 0.05 and log₂FC &gt; 1
-              (≥ 2× enrichment) — these are the publication-grade hits.
+              Red points have a false discovery rate below 0.05 and a log₂ fold change above 1
+              (more than twofold enrichment).
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -354,7 +377,7 @@ export function ResultsStep() {
             <CardTitle>Top 20 by enrichment</CardTitle>
             <CardDescription>
               Sorted by{" "}
-              <code className="font-mono text-xs">{topPeptides.sortColumn}</code>. Full matrix in
+              <code translate="no" className="font-mono text-xs">{topPeptides.sortColumn}</code>. Full matrix in
               the CSV.
             </CardDescription>
           </CardHeader>
@@ -366,12 +389,12 @@ export function ResultsStep() {
                     <th className="pb-2 pr-3 font-medium">#</th>
                     <th className="pb-2 pr-3 font-medium">Peptide</th>
                     {topPeptides.roundColumns.map((c) => (
-                      <th key={c} className="pb-2 pr-3 font-medium text-right">{c}</th>
+                      <th key={c} translate="no" className="pb-2 pr-3 font-medium text-right">{c}</th>
                     ))}
-                    <th className="pb-2 font-medium text-right">{topPeptides.sortColumn}</th>
+                    <th translate="no" className="pb-2 font-medium text-right">{topPeptides.sortColumn}</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody translate="no">
                   {topPeptides.rows.map((r, i) => (
                     <tr key={i} className="border-b last:border-0">
                       <td className="py-1.5 pr-3 font-mono text-muted-foreground">{i + 1}</td>
@@ -395,9 +418,8 @@ export function ResultsStep() {
             <CardTitle>Bottom 20 (most depleted)</CardTitle>
             <CardDescription>
               The most negatively-enriched variants in the library — variants
-              the selection actively dropped. Important ML negative-training
-              data. Sorted ascending by{" "}
-              <code className="font-mono text-xs">{bottomPeptides.sortColumn}</code>;
+              the selection actively dropped. These can serve as negative examples for machine learning. Sorted ascending by{" "}
+              <code translate="no" className="font-mono text-xs">{bottomPeptides.sortColumn}</code>;
               row 1 here is the very last row in the downloaded CSV.
             </CardDescription>
           </CardHeader>
@@ -409,12 +431,12 @@ export function ResultsStep() {
                     <th className="pb-2 pr-3 font-medium">#</th>
                     <th className="pb-2 pr-3 font-medium">Peptide</th>
                     {bottomPeptides.roundColumns.map((c) => (
-                      <th key={c} className="pb-2 pr-3 font-medium text-right">{c}</th>
+                      <th key={c} translate="no" className="pb-2 pr-3 font-medium text-right">{c}</th>
                     ))}
-                    <th className="pb-2 font-medium text-right">{bottomPeptides.sortColumn}</th>
+                    <th translate="no" className="pb-2 font-medium text-right">{bottomPeptides.sortColumn}</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody translate="no">
                   {bottomPeptides.rows.map((r, i) => (
                     <tr key={i} className="border-b last:border-0">
                       <td className="py-1.5 pr-3 font-mono text-muted-foreground">{i + 1}</td>

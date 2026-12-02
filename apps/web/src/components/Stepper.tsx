@@ -65,6 +65,7 @@ export function Stepper({
                 aria-current={active ? "step" : undefined}
               >
                 <span
+                  translate="no"
                   className={cn(
                     "flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold",
                     active && "bg-primary text-primary-foreground",

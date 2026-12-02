@@ -19,6 +19,7 @@ import {
   validateFastqFileSync,
   validateProjectName,
 } from "@/lib/validation";
+import { cdnaSourceErrors } from "@/lib/cdnaRunValidation";
 import { RoundFilePicker } from "./ConfigureStep";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
@@ -40,18 +41,16 @@ export function SourcesStep() {
     updateRound,
     addRound,
     removeRound,
-    setStep,
     pipelineMode,
     setPipelineMode,
     expectedFileNames,
+    pendingSourceChecks,
+    withSourceCheck,
     loadLockedConfig,
   } = useRunStore();
   const totalFiles = localFiles.length + driveFiles.length;
   const perRound = pipelineMode === "per-round";
-  const expectedMultiplexedComplete = totalFiles >= expectedFileNames.length;
-  const perRoundComplete = rounds.length >= 2 && rounds.every((round) =>
-    round.sources.length > 0 && round.sources.every((source) => source.file || source.driveRef),
-  );
+  const errors = cdnaSourceErrors({ projectName, rounds, pipelineMode, localFiles, driveFiles, expectedFileNames, pendingSourceChecks });
   // Controlled Tabs: needs to be controlled (not `defaultValue`) so we can
   // auto-switch to "drive" after an OAuth return — otherwise DriveTabContent
   // doesn't mount and the pending picker action sits idle.
@@ -83,8 +82,11 @@ export function SourcesStep() {
 
   const [fileWarnings, setFileWarnings] = useState<string[]>([]);
 
-  const onFiles = async (list: FileList | null) => {
+  useEffect(() => () => useRunStore.setState({ pendingSourceChecks: [] }), []);
+
+  const onFiles = (list: FileList | null) => withSourceCheck(async (current) => {
     if (!list) return;
+    if (useRunStore.getState().pendingSourceChecks.length === 1) setFileWarnings([]);
     const warnings: string[] = [];
     const accepted: File[] = [];
     for (const f of Array.from(list)) {
@@ -100,6 +102,7 @@ export function SourcesStep() {
         continue;
       }
       const peek = await peekFastq(f);
+      if (!current()) return;
       if (!peek.ok && peek.level === "error") {
         warnings.push(`${f.name}: ${peek.reason}`);
         continue;
@@ -109,20 +112,25 @@ export function SourcesStep() {
       }
       accepted.push(f);
     }
-    setFileWarnings(warnings);
-    if (accepted.length > 0) {
-      setLocalFiles([...localFiles, ...accepted]);
+    const latest = useRunStore.getState();
+    const remaining = LIMITS.FASTQ_FILES_MAX - latest.localFiles.length - latest.driveFiles.length;
+    if (accepted.length > remaining) warnings.push("The file limit was reached while checking these files. Excess selections were rejected.");
+    if (warnings.length) setFileWarnings((previous) => [...previous, ...warnings]);
+    if (remaining > 0 && accepted.length > 0) {
+      setLocalFiles([...latest.localFiles, ...accepted.slice(0, remaining)]);
     }
-  };
+  });
 
-  const loadDemo = async () => {
+  const loadDemo = () => withSourceCheck(async (current) => {
     setDemoBusy(true);
     setDemoErr(null);
     try {
       const file = await loadDemoFastq();
+      if (!current()) return;
+      setPipelineMode("multiplexed");
       setDriveFiles([]);
       setLocalFiles([file]);
-      useRunStore.setState({ expectedFileNames: [] });
+      useRunStore.setState({ expectedFileNames: [], pendingSourceChecks: [] });
       setProjectName("test_ngs_demo");
       setReferenceSeq(DEMO_REFERENCE);
       const nextRounds = DEMO_ROUNDS.map((r, i) => ({
@@ -139,20 +147,22 @@ export function SourcesStep() {
     } finally {
       setDemoBusy(false);
     }
-  };
+  });
 
-  const importLockedConfig = async (file: File | undefined) => {
+  const importLockedConfig = (file: File | undefined) => withSourceCheck(async (current) => {
     if (!file) return;
     try {
       if (file.size > 2 * 1024 * 1024) {
-        throw new Error("Locked config exceeds the 2 MB safety limit.");
+        throw new Error("Project config exceeds the 2 MB safety limit.");
       }
-      loadLockedConfig(parseCdnaLockedConfig(await file.text()));
+      const text = await file.text();
+      if (!current()) return;
+      loadLockedConfig(parseCdnaLockedConfig(text));
       setDemoLoadedAt(null);
       setFileWarnings([]);
       setConfigMessage({
         tone: "success",
-        text: "Locked config imported. Sequencing filenames are hints only; reselect and verify the source files before running.",
+        text: "Project config imported. Sequencing filenames are hints only; reselect and verify the source files before running.",
       });
     } catch (error) {
       setConfigMessage({
@@ -160,7 +170,7 @@ export function SourcesStep() {
         text: error instanceof Error ? error.message : String(error),
       });
     }
-  };
+  });
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
@@ -184,12 +194,13 @@ export function SourcesStep() {
             <Button
               size="sm"
               variant="outline"
+              disabled={pendingSourceChecks.length > 0}
               onClick={() => configInputRef.current?.click()}
             >
               <FileUp className="mr-1.5 h-3.5 w-3.5" />
-              Import locked config
+              Import project config
             </Button>
-            <Button size="sm" variant="outline" onClick={loadDemo} disabled={demoBusy}>
+            <Button size="sm" variant="outline" onClick={loadDemo} disabled={demoBusy || pendingSourceChecks.length > 0}>
               <Sparkles className="mr-1.5 h-3.5 w-3.5" />
               {demoBusy ? "Loading demo…" : "Try with demo data"}
             </Button>
@@ -244,7 +255,7 @@ export function SourcesStep() {
         <CardHeader>
           <CardTitle>Pipeline mode</CardTitle>
           <CardDescription>
-            Choose how each FASTQ maps to a selection round.
+            A FASTQ file contains sequencing reads and a quality score for each base. Choose how reads are assigned to selection rounds.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -253,32 +264,32 @@ export function SourcesStep() {
               active={pipelineMode === "multiplexed"}
               icon={Layers}
               title="Multiplexed (default)"
-              description="Reads from one or more FASTQs are demultiplexed by barcode across all rounds. Each round needs a distinct primer barcode."
+              description="If your files contain several rounds, RoundLens uses a distinct primer barcode to identify the round for each read."
               onClick={() => setPipelineMode("multiplexed")}
             />
             <ModeOption
               active={pipelineMode === "per-round"}
               icon={Files}
               title="One or more shards per round"
-              description="Each technical FASTQ shard is bound to one round; no barcode demultiplex. Same primer across rounds is safe. You'll bind files to rounds below."
+              description="If each file contains reads from a single round, select its round below. Several files can belong to the same round, and rounds can share primers."
               onClick={() => setPipelineMode("per-round")}
             />
           </div>
         </CardContent>
       </Card>
 
-      {!perRound && <Card><CardHeader className="flex flex-row items-start justify-between gap-3"><div><CardTitle>Selection rounds</CardTitle><CardDescription>Round 0 is the baseline. Multiplexed reads are assigned by the primer tags defined in Design.</CardDescription></div><Button size="sm" variant="outline" onClick={addRound} disabled={rounds.length >= LIMITS.ROUND_COUNT_MAX}><Plus className="mr-1 h-3.5 w-3.5" />Add round</Button></CardHeader><CardContent className="space-y-2">{rounds.map((round, index) => <div key={round.id} className="flex items-center justify-between rounded border p-3"><div className="flex items-center gap-2"><Badge variant="outline">#{index}</Badge><Input aria-label={`Round ${index} name`} className="h-8 w-44 font-mono text-xs" value={round.name} onChange={(event) => updateRound(round.id, { name: event.target.value })} /></div><Button size="sm" variant="ghost" disabled={rounds.length <= 2} onClick={() => removeRound(round.id)}><Trash2 className="h-3.5 w-3.5" /></Button></div>)}</CardContent></Card>}
+      {!perRound && <Card><CardHeader className="flex flex-row items-start justify-between gap-3"><div><CardTitle>Selection rounds</CardTitle><CardDescription>Round 0 is the baseline. Multiplexed reads are assigned by the primer tags defined in Design.</CardDescription></div><Button size="sm" variant="outline" onClick={addRound} disabled={rounds.length >= LIMITS.ROUND_COUNT_MAX}><Plus className="mr-1 h-3.5 w-3.5" />Add round</Button></CardHeader><CardContent className="space-y-2">{rounds.map((round, index) => <div key={round.id} className="flex items-center justify-between rounded border p-3"><div className="flex items-center gap-2"><Badge variant="outline" translate="no">{`#${index}`}</Badge><Input aria-label={`Round ${index} name`} className="h-8 w-44 font-mono text-xs" value={round.name} onChange={(event) => updateRound(round.id, { name: event.target.value })} /></div><Button aria-label={`Remove round ${index}`} size="sm" variant="ghost" disabled={index === 0 || rounds.length <= 2} onClick={() => removeRound(round.id)}><Trash2 className="h-3.5 w-3.5" /></Button></div>)}</CardContent></Card>}
 
       {perRound && (
         <Card>
           <CardHeader className="flex flex-row items-start justify-between gap-3">
-            <div><CardTitle>Rounds and FASTQ sources</CardTitle><CardDescription>Round 0 is the baseline. Bind one or more technical shards to every round.</CardDescription></div>
+            <div><CardTitle>Rounds and FASTQ sources</CardTitle><CardDescription>Round 0 is the baseline. Assign one or more sequencing files to each round.</CardDescription></div>
             <Button size="sm" variant="outline" onClick={addRound} disabled={rounds.length >= LIMITS.ROUND_COUNT_MAX}><Plus className="mr-1 h-3.5 w-3.5" />Add round</Button>
           </CardHeader>
           <CardContent className="space-y-4">
             {rounds.map((round, index) => <div key={round.id} className="space-y-3 rounded-lg border p-4">
-              <div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2"><Badge variant="outline">#{index}</Badge><Input aria-label={`Round ${index} name`} className="h-8 w-44 font-mono text-xs" value={round.name} onChange={(event) => updateRound(round.id, { name: event.target.value })} /></div><Button size="sm" variant="ghost" disabled={rounds.length <= 2} onClick={() => removeRound(round.id)}><Trash2 className="h-3.5 w-3.5" /></Button></div>
-              <RoundFilePicker sources={round.sources} onChange={(sources) => updateRound(round.id, { sources })} />
+              <div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2"><Badge variant="outline" translate="no">{`#${index}`}</Badge><Input aria-label={`Round ${index} name`} className="h-8 w-44 font-mono text-xs" value={round.name} onChange={(event) => updateRound(round.id, { name: event.target.value })} /></div><Button aria-label={`Remove round ${index}`} size="sm" variant="ghost" disabled={index === 0 || rounds.length <= 2} onClick={() => removeRound(round.id)}><Trash2 className="h-3.5 w-3.5" /></Button></div>
+              <RoundFilePicker roundId={round.id} sources={round.sources} onChange={(sources) => updateRound(round.id, { sources })} />
             </div>)}
             <div className="rounded-md border bg-muted/30 p-3"><p className="mb-2 text-xs text-muted-foreground">Google Drive is optional. Sign in once before using a round's Drive picker.</p><DriveTabContent setDriveFiles={() => undefined} driveFileCount={0} signInOnly /></div>
           </CardContent>
@@ -290,7 +301,7 @@ export function SourcesStep() {
         <CardHeader>
           <CardTitle>FASTQ sources</CardTitle>
           <CardDescription>
-            Single-end FASTQ files. `.fastq.gz` and `.fq.gz` are decompressed as streams.
+            Select single-end reads in FASTQ format. Files ending in .fastq.gz or .fq.gz are decompressed as they are read.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -325,7 +336,7 @@ export function SourcesStep() {
               >
                 <FolderOpen className="mx-auto h-8 w-8 text-muted-foreground" />
                 <p className="mt-2 text-sm text-muted-foreground">
-                  Drag &amp; drop FASTQs here, or
+                  Drag and drop sequencing files here, or
                 </p>
                 <Button
                   variant="outline"
@@ -350,7 +361,7 @@ export function SourcesStep() {
               {fileWarnings.length > 0 && (
                 <div className="mt-3 rounded-md border border-warning/30 bg-warning/5 p-3 text-xs">
                   <p className="font-medium text-warning">
-                    {fileWarnings.length} file{fileWarnings.length === 1 ? "" : "s"} had issues:
+                    {`${fileWarnings.length} ${fileWarnings.length === 1 ? "file" : "files"} had issues:`}
                   </p>
                   <ul className="mt-1 list-inside list-disc space-y-0.5 text-muted-foreground">
                     {fileWarnings.map((w, i) => (
@@ -365,7 +376,6 @@ export function SourcesStep() {
               <DriveTabContent
                 setDriveFiles={setDriveFiles}
                 driveFileCount={driveFiles.length}
-                otherFileCount={localFiles.length}
               />
             </TabsContent>
           </Tabs>
@@ -374,7 +384,7 @@ export function SourcesStep() {
             <div className="mt-4 rounded-md border border-primary/30 bg-primary/5 p-3 text-xs">
               <p className="font-medium">Sequencing-file hints from imported config</p>
               <p className="mt-1 text-muted-foreground">
-                A locked config does not store or verify sequencing-file identity.
+                A project config does not store or verify sequencing-file identity.
               </p>
               <ul className="mt-1 space-y-1 font-mono text-muted-foreground">
                 {expectedFileNames.map((name, index) => {
@@ -383,7 +393,9 @@ export function SourcesStep() {
                   const selected = exact || index < actualNames.length;
                   return (
                     <li key={name}>
-                      {name} — {selected ? exact ? "selected" : `slot filled by ${actualNames[index]}` : "select a file for this slot"}
+                      <span translate="no">{name}</span>
+                      <span>{selected ? exact ? " — selected" : " — slot filled by " : " — select a file for this slot"}</span>
+                      {selected && !exact && <span translate="no">{actualNames[index]}</span>}
                     </li>
                   );
                 })}
@@ -402,8 +414,8 @@ export function SourcesStep() {
           {totalFiles > 0 && (
             <div className="mt-5">
               <div className="mb-2 flex items-center justify-between text-sm">
-                <span className="font-medium">
-                  {totalFiles} file{totalFiles === 1 ? "" : "s"} selected
+                <span className="inline-flex items-baseline gap-1 font-medium">
+                  <span>Files selected</span><span translate="no">{totalFiles}</span>
                 </span>
                 <Button variant="ghost" size="sm" onClick={clearAllFiles}>
                   <X className="mr-1 h-3.5 w-3.5" /> Clear all
@@ -414,7 +426,7 @@ export function SourcesStep() {
                   <li key={"l:" + i} className="flex items-center justify-between gap-2 px-3 py-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <Badge variant="secondary">local</Badge>
-                      <span className="truncate font-mono text-xs">{f.name}</span>
+                      <span translate="no" className="truncate font-mono text-xs">{f.name}</span>
                     </div>
                     <div className="flex items-center gap-2"><span className="text-xs text-muted-foreground">{formatBytes(f.size)}</span><Button aria-label={`Remove ${f.name}`} size="sm" variant="ghost" onClick={() => setLocalFiles(localFiles.filter((_, index) => index !== i))}><X className="h-3.5 w-3.5" /></Button></div>
                   </li>
@@ -423,7 +435,7 @@ export function SourcesStep() {
                   <li key={"d:" + d.id} className="flex items-center justify-between gap-2 px-3 py-2">
                     <div className="flex min-w-0 items-center gap-2">
                       <Badge>drive</Badge>
-                      <span className="truncate font-mono text-xs">{d.name}</span>
+                      <span translate="no" className="truncate font-mono text-xs">{d.name}</span>
                     </div>
                     <div className="flex items-center gap-2"><span className="text-xs text-muted-foreground">{d.sizeBytes != null ? formatBytes(d.sizeBytes) : "—"}</span><Button aria-label={`Remove ${d.name}`} size="sm" variant="ghost" onClick={() => setDriveFiles(driveFiles.filter((file) => file.id !== d.id))}><X className="h-3.5 w-3.5" /></Button></div>
                   </li>
@@ -435,14 +447,13 @@ export function SourcesStep() {
       </Card>
       )}
 
+      {errors.length > 0 && <ul className="space-y-1 text-sm text-destructive">
+        {errors.map((error) => <li key={error}>{error}</li>)}
+      </ul>}
       <div className="flex justify-end">
         <Button
           size="lg"
-          disabled={
-            validateProjectName(projectName) != null ||
-            rounds.length < 2 ||
-            (perRound ? !perRoundComplete : totalFiles === 0 || !expectedMultiplexedComplete)
-          }
+          disabled={errors.length > 0}
           onClick={goNext}
         >
           Continue <ArrowRight className="ml-1.5 h-4 w-4" />
@@ -455,13 +466,10 @@ export function SourcesStep() {
 function DriveTabContent({
   setDriveFiles,
   driveFileCount,
-  otherFileCount = 0,
   signInOnly = false,
 }: {
   setDriveFiles: (f: import("@/worker/types").DriveFileRef[]) => void;
   driveFileCount: number;
-  /** Files already selected through the other source channel. */
-  otherFileCount?: number;
   /** When true, omit the picker affordance and only surface the sign-in
    *  button. Used by the per-round mode Sources card to pre-authenticate
    *  the user without forcing them to pick anything yet. */
@@ -525,7 +533,7 @@ VITE_GOOGLE_API_KEY=…`}
     );
   }
 
-  const openPicker = async (token: string): Promise<void> => {
+  const openPicker = (token: string) => useRunStore.getState().withSourceCheck(async (current) => {
     setBusy(true);
     setError(null);
     try {
@@ -540,6 +548,7 @@ VITE_GOOGLE_API_KEY=…`}
         apiKey: API_KEY!,
         appId: projectNumber,
       });
+      if (!current()) return;
       console.log(`[drive] Picker closed; picked ${picked.length} file(s)`, picked);
       if (picked.length > 0) {
         const accepted = picked
@@ -556,7 +565,7 @@ VITE_GOOGLE_API_KEY=…`}
             }
             return true;
           });
-        const slots = Math.max(0, LIMITS.FASTQ_FILES_MAX - otherFileCount);
+        const slots = Math.max(0, LIMITS.FASTQ_FILES_MAX - useRunStore.getState().localFiles.length);
         if (accepted.length > slots) {
           setError(
             `Run limit is ${LIMITS.FASTQ_FILES_MAX.toLocaleString()} FASTQ files; excess Drive selections were rejected.`,
@@ -572,7 +581,7 @@ VITE_GOOGLE_API_KEY=…`}
     } finally {
       setBusy(false);
     }
-  };
+  });
 
   const onPick = async () => {
     if (!API_KEY) {
@@ -651,7 +660,7 @@ VITE_GOOGLE_API_KEY=…`}
         )}
         {signInOnly && signedIn && (
           <span className="text-xs text-muted-foreground">
-            Drive picker is now available on each round in the Configure step.
+            Drive picker is now available in each round card above.
           </span>
         )}
       </div>

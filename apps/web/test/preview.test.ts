@@ -42,6 +42,8 @@ describe("runPreview", () => {
     const ref = "AAAAACCCCC" + "AAATTTGGGCCC";  // Fw anchor present, Rv absent
     const [r] = runPreview(ref, [ROUND], 150);
     expect(r!.status).toBe("rv-missing");
+    expect(r!.visibleSeq).toBe("AAATTTGGGCCC");
+    expect(r!.message).toContain("can use the forward primer to locate the coding sequence");
   });
 
   it("skips rounds with empty primers (no error)", () => {

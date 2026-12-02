@@ -142,7 +142,7 @@ export function SequenceLogo({ rows, roundNames }: Props) {
         l.positions.length === 0 ? null : (
           <div key={i}>
             <div className="mb-2 flex items-baseline justify-between text-xs">
-              <span className="font-medium">{l.round}</span>
+              <span translate="no" className="font-medium">{l.round}</span>
               <span className="font-mono text-muted-foreground">
                 top {TOP_N_PER_ROUND} · {l.aligned.toLocaleString()} aligned at {l.modalLength} aa
               </span>

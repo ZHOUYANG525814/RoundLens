@@ -52,7 +52,24 @@ test("can cancel a cDNA worker and run again with the same gzip shards", async (
   await page.getByRole("button", { name: /^Continue$/ }).click();
   await page.getByRole("button", { name: /Continue to Analyze/ }).click();
 
+  // Hold the first Comlink run request so a fast worker can't finish before
+  // the browser clicks Cancel. The second run uses the real worker and data.
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    const held = new Promise<void>((resolve) => {
+      Worker.prototype.postMessage = function (message, options) {
+        if (message?.type === "APPLY" && message.path?.[0] === "run") {
+          Worker.prototype.postMessage = post;
+          resolve();
+          return;
+        }
+        Reflect.apply(post, this, [message, options]);
+      };
+    });
+    Object.assign(window, { firstJobHeld: held });
+  });
   await page.getByRole("button", { name: /^Run analysis$/ }).click();
+  await page.evaluate(() => (window as Window & { firstJobHeld: Promise<void> }).firstJobHeld);
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByText("Cancelled.")).toBeVisible();
   await page.getByRole("button", { name: "Run analysis" }).click();

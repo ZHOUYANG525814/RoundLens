@@ -1,68 +1,89 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Download, FilePlus2, RotateCcw } from "lucide-react";
 import { useRunStore } from "@/state/useRunStore";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { CDNA_EXPORT_FILES, exportOutcome, type CdnaArtifactKey } from "@/adapters/BrowserExporter";
-import { FilterFunnelSankey } from "@/tools/cdna-display/viz/FilterFunnelSankey";
-import { CountHistogram } from "@/tools/cdna-display/viz/CountHistogram";
-import { EnrichmentScatter } from "@/tools/cdna-display/viz/EnrichmentScatter";
-import { RankAbundance } from "@/tools/cdna-display/viz/RankAbundance";
-import { SequenceLogo } from "@/tools/cdna-display/viz/SequenceLogo";
-import { VolcanoPlot } from "@/tools/cdna-display/viz/VolcanoPlot";
-import type { StreamCsvResult } from "@/tools/cdna-display/viz/csvParse";
-import { parseCsvInCdnaWorker } from "@/worker/cdnaWorkerClient";
+import { downloadCounts } from "@/adapters/downloadCounts";
+import { CountPanel } from "../viz/CountPanel";
+import { findReference } from "../viz/countStream";
+import type { CountRow } from "../viz/countSummary";
 import { CDNA_METHODS } from "@cdna/core";
 import { MethodsCard } from "@/components/MethodsCard";
-import { LazyMount } from "@/components/LazyMount";
 
 export function ResultsStep() {
   const state = useRunStore();
   const outcome = state.outcome;
-  const csvBlob = outcome?.csvBlob;
+  const summary = outcome?.countSummary;
   const [exporting, setExporting] = useState(false);
-  const [exportError, setExportError] = useState<string | null>(null);
-
-  // The CSV crosses the worker boundary as a Blob (cheap structured clone by
-  // reference). On multi-GB runs the CSV can total several GB — well past
-  // V8's ~537 MB single-string ceiling — so we DON'T call `blob.text()`.
-  // Instead, the worker does a single streaming pass with `blob.stream()` +
-  // an incremental TextDecoder, fills the top-N preview, the capped matrix,
-  // and the per-round count sample, then ships the result back via Comlink.
-  // The main thread stays responsive throughout — without this, the parse
-  // freezes the UI for ~30-60 s on a 758 MB CSV.
-  const [parsed, setParsed] = useState<StreamCsvResult | null>(null);
+  // A browser can drop the end of a five-file batch after rapid prior
+  // downloads. Observe actual anchor dispatch (including chart saves).
+  const [batchCooling, setBatchCooling] = useState(false);
   useEffect(() => {
-    let cancelled = false;
-    if (csvBlob) {
-      setParsed(null);
-      // Phase 6.15.1: matrixLimit dropped 50k → 5k. The matrix only feeds
-      // EnrichmentScatter (2k cap), Volcano (1.5k cap), and SequenceLogo
-      // (top 100), so 5k is plenty. The Comlink structured-clone return
-      // from the worker shrinks ~10× — eliminates the multi-second freeze
-      // on result delivery for million-peptide libraries.
-      void parseCsvInCdnaWorker(csvBlob, {
-        matrixLimit: 5_000,
-        topLimit: 20,
-      })
-        .then((r) => {
-          if (!cancelled) setParsed(r);
-        })
-        .catch((err) => {
-          // Soft-fail: dashboard widgets just render empty. Download still works.
-          if (!cancelled) {
-            console.error("[ResultsStep] parseCsvInWorker failed:", err);
-            setParsed(null);
-          }
-        });
-    } else {
-      setParsed(null);
-    }
-    return () => {
-      cancelled = true;
+    if (!outcome) return;
+    let timer = 0;
+    let recent: number[] = [];
+    const onSave = (event: MouseEvent) => {
+      if (!(event.target instanceof HTMLAnchorElement) || !event.target.hasAttribute("download")) return;
+      const now = performance.now();
+      recent = recent.filter(t => now - t < 1500);
+      recent.push(now);
+      if (recent.length < 6) return;
+      setBatchCooling(true);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => setBatchCooling(false), 1500);
     };
-  }, [csvBlob]);
+    document.addEventListener("click", onSave, true);
+    return () => {
+      document.removeEventListener("click", onSave, true);
+      window.clearTimeout(timer);
+    };
+  }, [outcome]);
+
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [reference, setReference] = useState<CountRow | null>(null);
+  const [refStatus, setRefStatus] = useState("");
+  const [refInput, setRefInput] = useState("");
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => {
+    setReference(null);
+    setBatchCooling(false);
+    setRefStatus("");
+    setRefInput("");
+    return () => pending.current?.abort();
+  }, [outcome]);
+
+  async function lookup() {
+    if (!summary || !outcome) return;
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    const key = refInput.trim().toUpperCase();
+    setReference(null);
+    if (!key) { setRefStatus(""); return; }
+    setRefStatus("Looking up the label in the results…");
+    try {
+      const row = await findReference(outcome.csvBlob, summary, key, controller.signal);
+      if (controller.signal.aborted) return;
+      setReference(row);
+      setRefStatus(row ? "Reference shown on its own scale." : "Reference not detected in these results.");
+    } catch {
+      if (!controller.signal.aborted) setRefStatus("Could not check this label. The original results are available below.");
+    }
+  }
+
+  async function saveCounts() {
+    if (!summary || !outcome || exporting) return;
+    setExporting(true);
+    setExportError(null);
+    try { await downloadCounts(outcome.csvBlob, summary, state.projectName); }
+    catch (e) {
+      if (!(e instanceof DOMException && e.name === "AbortError")) {
+        setExportError(e instanceof Error ? e.message : String(e));
+      }
+    } finally { setExporting(false); }
+  }
 
   if (!outcome) {
     return (
@@ -96,41 +117,60 @@ export function ResultsStep() {
   const yieldPct = totalReads > 0 ? (totalPassed / totalReads) * 100 : 0;
   const elapsed = state.startedAt && state.finishedAt ? (state.finishedAt - state.startedAt) / 1000 : 0;
 
-  // Same three views the dashboard expects; produced together by the
-  // streaming parser:
-  //   - top:           head N rows for the preview table (analyzer pre-sorted)
-  //   - matrix:        capped row table for volcano / scatter / logo / etc.
-  //   - perRoundCounts: full per-round count arrays for rank-abundance + histogram
-  const topPeptides = parsed?.top ?? { rows: [], totalRows: 0, sortColumn: "", roundColumns: [] };
-  const bottomPeptides = parsed?.bottom ?? { rows: [], totalRows: 0, sortColumn: "", roundColumns: [] };
-  const parsedMatrix = parsed?.matrix ?? { rows: [], roundNames: [] };
-  const perRoundCounts = parsed?.perRoundCounts ?? {
-    countsByRound: {},
-    totalsByRound: {},
-    nByRound: {},
-    roundNames: [],
-  };
-
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-6">
       <div className="grid grid-cols-1 gap-4 md:grid-cols-4">
         <Stat label="Total reads" value={totalReads.toLocaleString()} />
         <Stat label="Passed quality control" value={totalPassed.toLocaleString()} tone={totalPassed > 0 ? "success" : "warning"} />
         <Stat label="Yield" value={`${yieldPct.toFixed(2)}%`} tone={totalPassed > 0 ? "success" : "warning"} />
-        <Stat label="Unique peptides" value={topPeptides.totalRows.toLocaleString()} />
+        <Stat label="Unique peptides" value={summary ? summary.rows.toLocaleString() : "—"} />
       </div>
+
+      {outcome.countError && <p role="alert" className="text-sm text-destructive">{outcome.countError}</p>}
+      {summary && <>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-base font-semibold">Counts by round</h3>
+            <p className="text-sm text-muted-foreground">One row per sequence, with integer counts in the configured round order.</p>
+          </div>
+          <Button disabled={exporting} onClick={() => void saveCounts()}>
+            <Download className="mr-1.5 h-4 w-4" /> Download counts
+          </Button>
+        </div>
+        {summary.rows >= 1_048_576 && (
+          <p className="text-xs text-muted-foreground">The count table exceeds the row limit of one Excel worksheet. Use a CSV reader that supports large files.</p>
+        )}
+        {summary.samples.length > 1 && summary.rows > 0 && (
+          <details className="text-sm">
+            <summary className="cursor-pointer font-medium">Compare with a reference (optional)</summary>
+            <form className="mt-2 flex flex-wrap items-center gap-2" onSubmit={e => { e.preventDefault(); void lookup(); }}>
+              <input className="min-w-0 flex-1 rounded border bg-background px-2 py-1 font-mono text-sm" translate="no"
+                placeholder="Exact Peptide_Seq from the results" aria-label="Reference label" value={refInput}
+                onChange={e => { pending.current?.abort(); setRefInput(e.currentTarget.value); setReference(null); setRefStatus(""); }} />
+              <Button type="submit" variant="outline" size="sm" disabled={!refInput.trim()}>Show reference</Button>
+              <Button type="button" variant="outline" size="sm" onClick={() => {
+                pending.current?.abort(); setRefInput(""); setReference(null); setRefStatus("");
+              }}>Clear</Button>
+            </form>
+            <p role="status" className="mt-1 text-xs text-muted-foreground" translate="no">{refStatus}</p>
+          </details>
+        )}
+        <CountPanel summary={summary} reference={reference} />
+      </>}
+      {exportError && <p role="alert" className="text-sm text-destructive">{`Could not prepare the download: ${exportError}`}</p>}
 
       <Card className="order-5">
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <div>
             <CardTitle>Downloads</CardTitle>
-            <CardDescription>Download the results as compressed comma-separated values (CSV) files, together with the quality control report, run statistics and settings.</CardDescription>
+            <CardDescription>Original five-file bundle with full statistics, quality control and project settings. Use Download counts above for the compact table.</CardDescription>
           </div>
-          <Button disabled={exporting} onClick={() => void download()}>
+          <Button disabled={exporting || batchCooling} onClick={() => void download()}>
             <Download className="mr-1.5 h-4 w-4" /> Download all
           </Button>
         </CardHeader>
         <CardContent>
+          {batchCooling && <p role="status" className="mb-2 text-xs text-muted-foreground">Pausing briefly so the browser can finish recent downloads.</p>}
           <ul className="space-y-2 text-sm text-muted-foreground">
             {CDNA_EXPORT_FILES.map(([name, description, key]) => (
               <li key={key} className="flex flex-wrap items-center justify-between gap-2">
@@ -141,24 +181,6 @@ export function ResultsStep() {
               </li>
             ))}
           </ul>
-          {exportError && <p role="alert" className="mt-2 text-sm text-destructive">{`Could not prepare the download: ${exportError}`}</p>}
-          {topPeptides.totalRows > 1_000_000 ? (
-            <div className="mt-3 rounded-md border border-warning/40 bg-warning/5 px-3 py-2 text-xs">
-              <span className="font-medium text-warning">⚠ </span>
-              <span className="text-foreground/90">
-                CSV has{" "}
-                <span className="font-mono tabular-nums">
-                  {topPeptides.totalRows.toLocaleString()}
-                </span>{" "}
-                rows — Excel truncates at 1,048,576. Use pandas / DuckDB /
-                <code translate="no" className="font-mono mx-1">zcat … | head</code> instead.
-                Rows are sorted by <code translate="no" className="font-mono">{topPeptides.sortColumn}</code>{" "}
-                desc, so depleted variants (negative enrichment, important
-                for machine learning training data) live at the bottom of the file
-                — see "Bottom 20" table below to confirm they're there.
-              </span>
-            </div>
-          ) : null}
           <p className="mt-3 text-xs text-muted-foreground">
             {`Analysis took ${elapsed.toFixed(1)} seconds using ${state.useWasm ? "WebAssembly" : "TypeScript"} scoring.`}
           </p>
@@ -239,222 +261,6 @@ export function ResultsStep() {
           </div>
         </CardContent>
       </Card>
-
-      <Card>
-        <CardHeader>
-          <CardTitle>Filtering funnel</CardTitle>
-          <CardDescription>
-            Every read enters from the left. Wide bands going to discard buckets
-            indicate where the experiment is losing throughput. Hover any band
-            for exact counts.
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <FilterFunnelSankey outcome={outcome} />
-        </CardContent>
-      </Card>
-
-      {parsedMatrix.rows.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Rank-abundance</CardTitle>
-            <CardDescription>
-              Peptides are ranked by reads per million (RPM) on logarithmic axes. A straight line ≈
-              power-law (selection has converged on a few dominant peptides);
-              a concave curve ≈ log-normal (library is still diverse). The
-              Gini coefficient summarises inequality (0 = uniform, 1 = one
-              peptide dominates); α is the fitted power-law exponent.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <LazyMount minHeight={340}>
-              <RankAbundance
-                countsByRound={perRoundCounts.countsByRound}
-                totalsByRound={perRoundCounts.totalsByRound}
-                roundNames={perRoundCounts.roundNames}
-              />
-            </LazyMount>
-          </CardContent>
-        </Card>
-      )}
-
-      {parsedMatrix.rows.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Read-count distribution per round</CardTitle>
-            <CardDescription>
-              Histogram of how often each unique peptide appears, on a log₁₀
-              scale. The dashed curve is a log-normal fit. A narrow distribution
-              shifted right means the round has converged on a few winners; a
-              wide left-shifted distribution means the library is still diverse.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <LazyMount minHeight={240}>
-              <CountHistogram
-                countsByRound={perRoundCounts.countsByRound}
-                roundNames={perRoundCounts.roundNames}
-              />
-            </LazyMount>
-          </CardContent>
-        </Card>
-      )}
-
-      {parsedMatrix.rows.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Sequence logo</CardTitle>
-            <CardDescription>
-              Per-position amino-acid composition of the top 100 peptides in
-              each round, restricted to the modal length so positions align.
-              Letter height is information content (bits) × frequency: tall
-              stacks are conserved positions, short stacks are variable.
-              Colors follow the Clustal biochemistry palette.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <LazyMount minHeight={260}>
-              <SequenceLogo
-                rows={parsedMatrix.rows}
-                roundNames={parsedMatrix.roundNames}
-              />
-            </LazyMount>
-          </CardContent>
-        </Card>
-      )}
-
-      {parsedMatrix.rows.length > 0 && parsedMatrix.roundNames.length >= 2 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Enrichment scatter</CardTitle>
-            <CardDescription>
-              Each point is one peptide. Both axes show reads per million (RPM) on a logarithmic scale,
-              with the earlier round on the horizontal axis. Points above the dashed
-              y = x line are enriched in the later round. Top 50 hits
-              highlighted in red.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <LazyMount minHeight={320}>
-              <EnrichmentScatter
-                rows={parsedMatrix.rows}
-                roundNames={parsedMatrix.roundNames}
-              />
-            </LazyMount>
-          </CardContent>
-        </Card>
-      )}
-
-      {parsedMatrix.rows.length > 0 && parsedMatrix.roundNames.length >= 2 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Volcano plot — statistical significance</CardTitle>
-            <CardDescription>
-              For each peptide, the analyzer's pre-computed Wald p-value (for
-              the round-vs-first comparison) is adjusted using the Benjamini–Hochberg
-              false discovery rate (FDR) procedure. For other stepwise pairs we fall back to a one-sided
-              Fisher's exact test (or Yates-corrected χ² for large counts).
-              Red points have a false discovery rate below 0.05 and a log₂ fold change above 1
-              (more than twofold enrichment).
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <LazyMount minHeight={340}>
-              <VolcanoPlot
-                rows={parsedMatrix.rows}
-                totalsByRound={perRoundCounts.totalsByRound}
-                roundNames={parsedMatrix.roundNames}
-                pseudocount={state.pseudocount}
-              />
-            </LazyMount>
-          </CardContent>
-        </Card>
-      )}
-
-      {topPeptides.rows.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Top 20 by enrichment</CardTitle>
-            <CardDescription>
-              Sorted by{" "}
-              <code translate="no" className="font-mono text-xs">{topPeptides.sortColumn}</code>. Full matrix in
-              the CSV.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <th className="pb-2 pr-3 font-medium">#</th>
-                    <th className="pb-2 pr-3 font-medium">Peptide</th>
-                    {topPeptides.roundColumns.map((c) => (
-                      <th key={c} translate="no" className="pb-2 pr-3 font-medium text-right">{c}</th>
-                    ))}
-                    <th translate="no" className="pb-2 font-medium text-right">{topPeptides.sortColumn}</th>
-                  </tr>
-                </thead>
-                <tbody translate="no">
-                  {topPeptides.rows.map((r, i) => (
-                    <tr key={i} className="border-b last:border-0">
-                      <td className="py-1.5 pr-3 font-mono text-muted-foreground">{i + 1}</td>
-                      <td className="py-1.5 pr-3 font-mono">{r.peptide}</td>
-                      {topPeptides.roundColumns.map((c) => (
-                        <td key={c} className="py-1.5 pr-3 font-mono text-right">{r.rpm[c]?.toFixed(0) ?? "—"}</td>
-                      ))}
-                      <td className="py-1.5 font-mono text-right">{r.sortValue.toFixed(2)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
-      )}
-
-      {bottomPeptides.rows.length > 0 && (
-        <Card>
-          <CardHeader>
-            <CardTitle>Bottom 20 (most depleted)</CardTitle>
-            <CardDescription>
-              The most negatively-enriched variants in the library — variants
-              the selection actively dropped. These can serve as negative examples for machine learning. Sorted ascending by{" "}
-              <code translate="no" className="font-mono text-xs">{bottomPeptides.sortColumn}</code>;
-              row 1 here is the very last row in the downloaded CSV.
-            </CardDescription>
-          </CardHeader>
-          <CardContent>
-            <div className="overflow-x-auto">
-              <table className="w-full text-xs">
-                <thead>
-                  <tr className="border-b text-left text-muted-foreground">
-                    <th className="pb-2 pr-3 font-medium">#</th>
-                    <th className="pb-2 pr-3 font-medium">Peptide</th>
-                    {bottomPeptides.roundColumns.map((c) => (
-                      <th key={c} translate="no" className="pb-2 pr-3 font-medium text-right">{c}</th>
-                    ))}
-                    <th translate="no" className="pb-2 font-medium text-right">{bottomPeptides.sortColumn}</th>
-                  </tr>
-                </thead>
-                <tbody translate="no">
-                  {bottomPeptides.rows.map((r, i) => (
-                    <tr key={i} className="border-b last:border-0">
-                      <td className="py-1.5 pr-3 font-mono text-muted-foreground">{i + 1}</td>
-                      <td className="py-1.5 pr-3 font-mono">{r.peptide}</td>
-                      {bottomPeptides.roundColumns.map((c) => (
-                        <td key={c} className="py-1.5 pr-3 font-mono text-right">{r.rpm[c]?.toFixed(1) ?? "—"}</td>
-                      ))}
-                      <td className="py-1.5 font-mono text-right text-warning">
-                        {r.sortValue.toFixed(2)}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </CardContent>
-        </Card>
-      )}
 
       <div className="order-7 space-y-2">
         <div className="flex flex-wrap justify-end gap-2">

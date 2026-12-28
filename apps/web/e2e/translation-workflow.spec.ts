@@ -62,11 +62,17 @@ test("NGS retains translated controls and original results when inputs and analy
   await page.getByRole("button", { name: "Run analysis", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible();
   const round = page.getByRole("cell", { name: "Round_1", exact: true }).first();
+  // The old summary used enrichment order. Track the same fixture explicitly
+  // irrespective of whether it appears among the ten final-count rows.
+  await page.getByText("Compare with a reference (optional)", { exact: true }).click();
+  await page.getByRole("textbox", { name: "Reference label" }).fill("YRLCGQVPQHLKTGAYSRN");
+  await page.getByRole("button", { name: "Show reference", exact: true }).click();
   const peptide = page.getByRole("cell", { name: "YRLCGQVPQHLKTGAYSRN", exact: true }).first();
   await expect(peptide).toBeVisible();
   await translateVisiblePage(page);
   await expect(round).toBeVisible();
   await expect(peptide).toBeVisible();
+  await expect(peptide).toContainText("YRLCGQVPQHLKTGAYSRN");
   const files = await collectFiveDownloads(page, browserName === "webkit");
   const master = gunzipSync(files.get("test_ngs_demo_Master_Enrichment_Matrix.csv.gz")!);
   expect(master.equals(gunzipSync(files.get("test_ngs_demo_Combination_Enrichment_Matrix.csv.gz")!))).toBe(true);

@@ -1,4 +1,5 @@
 import * as Comlink from "comlink";
+import { createCountSummary } from "../tools/cdna-display/viz/countSummary";
 import { runPipeline, type PipelineProgress } from "@cdna/core";
 import type { IAuthProvider, IFastqSource } from "@cdna/types";
 import { LocalFastqSource } from "../adapters/LocalFastqSource";
@@ -53,6 +54,9 @@ const api = {
       ),
     ];
     const names = [...job.localFiles.map((file) => file.name), ...job.driveFiles.map((file) => file.name)];
+    const sampleNames = job.rounds.map(round => round.name);
+    const summary = createCountSummary(sampleNames);
+    let countError: string | undefined;
     const result = await runPipeline({
       sources,
       rounds: job.rounds,
@@ -60,6 +64,11 @@ const api = {
       pseudocount: job.pseudocount,
       useWasm: job.useWasm,
       compactAnalyzer: true,
+      onCountRow(id, values) {
+        if (countError) return;
+        try { summary.accept(id, values); }
+        catch { countError = "A count could not be represented exactly. Check the full output."; }
+      },
       onProgress: (progress: PipelineProgress) => onProgress?.({
         sourceIndex: progress.sourceIndex,
         fileName: names[progress.sourceIndex] ?? "",
@@ -99,10 +108,22 @@ const api = {
       configVersion: "cdna-display-config/v2",
       runtime: { scoringEngine: job.useWasm ? "cdna-wasm" : "typescript" },
     });
+    // Keep the original files available even if a summary check fails.
+    let countSummary: PipelineOutcome["countSummary"];
+    if (!countError) {
+      try {
+        countSummary = summary.finish(result.analyzer?.rowCount ?? 0,
+          sampleNames.map(n => result.stats.get(n)?.passed_qc ?? 0));
+      } catch {
+        countError = "Count totals do not match the QC report. The simplified table and charts are unavailable.";
+      }
+    }
     const runStats = JSON.parse(result.runStatsJson) as Record<string, unknown>;
     runStats.provenance = provenance;
     return {
       runStatsJson: JSON.stringify(runStats, null, 2),
+      ...(countError ? { countError } : {}),
+      ...(countSummary ? { countSummary } : {}),
       csvBlob,
       globalUnassigned: result.globalUnassigned,
       unassignedBreakdown: result.unassignedBreakdown,

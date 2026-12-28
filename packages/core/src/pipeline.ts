@@ -52,6 +52,7 @@ export interface PipelineRequest {
   /** Use dense column arrays and omit per-variant row objects. Browser
    * production workers enable this; small/reference callers keep rows. */
   compactAnalyzer?: boolean;
+  onCountRow?: (id: string, values: ArrayLike<number>) => void;
 }
 
 export interface PipelineProgress {
@@ -356,6 +357,7 @@ export async function runPipeline(req: PipelineRequest): Promise<PipelineResult>
     stats: engine.stats,
     pseudocount: req.pseudocount,
     csvChunkChars: 4 * 1024 * 1024,
+    ...(req.onCountRow ? { onCountRow: req.onCountRow } : {}),
   });
   const dtAnalyzer = ((performance.now() - tAnalyzer0) / 1000).toFixed(1);
 

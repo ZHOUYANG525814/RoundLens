@@ -34,6 +34,8 @@ export interface AnalyzerInput {
   /** Optional production serialization chunk size. Omit to retain the public
    * one-line-per-part contract used by small callers and parity tests. */
   csvChunkChars?: number;
+  /** Read-only observer over finalized integer output rows in compact mode. */
+  onCountRow?: (id: string, values: ArrayLike<number>) => void;
 }
 
 export type RowValue = string | number | boolean;
@@ -368,6 +370,7 @@ export function runAnalyzerCompact(input: AnalyzerInput): AnalyzerOutput | null 
     for (let round = 0; round < roundNames.length; round++) {
       counts[round]![rowIndex] = record.counts[round]!;
     }
+    input.onCountRow?.(peptide, record.counts);
     record.dnaFreq.clear();
     rowIndex++;
   }

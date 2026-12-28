@@ -53,7 +53,7 @@ export interface CdnaExportSnapshot {
   pseudocount: number;
 }
 
-function downloadBlob(blob: Blob, filename: string): void {
+export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -292,7 +292,7 @@ async function gzipBlob(blob: Blob): Promise<Blob> {
   return await new Response(stream).blob();
 }
 
-function sanitizeFilename(s: string): string {
+export function sanitizeFilename(s: string): string {
   return s.replace(/[^A-Za-z0-9._-]+/g, "_").slice(0, 80);
 }
 

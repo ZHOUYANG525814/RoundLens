@@ -17,6 +17,22 @@ RoundLens provides two guided workflows: **next-generation sequencing (NGS)** fo
 
 **Targeted Nanopore:** round-separated long reads are aligned to a reference and evaluated at configured targets. Target and linked-combination outputs retain their respective callable populations. This is a targeted analysis workflow; biological-replicate inference is outside the current scope.
 
+### NGS count results
+
+Use **Download counts** for a table containing only `Peptide_Seq` and the
+integer `Count_*` columns in configured order. It retains the row order of
+the full matrix. The browser streams a projection of the completed table on
+demand. Where available, a native save dialog streams larger outputs directly
+to disk. Other browsers use a local Blob. Storage and memory limits still apply.
+The existing five downloads remain a separate bundle.
+
+The library overview and count distribution use detected sequences as the
+denominator for fractions. A trajectory is available for multiple rounds in the
+configured order. The ten entries are ordered by final count, with ties indicated.
+An optional reference is an exact table label. Empty samples have no frequency.
+Only the summary has bounded storage by design. The upstream analysis and the
+full matrix still depend on the number of distinct sequences and samples.
+
 ## Naming and compatibility
 
 RoundLens was previously named cDNA-DISPLAY Analyzer. The application name now covers both supported workflows. Existing `@cdna/*` workspace imports, saved-project schema identifiers and internal tool IDs are retained so existing configurations and development commands remain compatible. Historical evidence keeps its original names and checksums. The existing application URL remains valid.
@@ -120,9 +136,9 @@ Other improvements that came out of the perf review:
 - **Per-RC scratch buffer** in `pipeline.ts` — was allocating a new
   `Uint8Array(150)` for every read that needed an antisense retry (~30–50% of
   reads). Now reuses a grow-on-demand buffer.
-- **Bounded CSV parse** in the results UI — was `csv.split("\n")` on the whole
-  matrix to take the top-20 rows. Now walks via `indexOf("\n")` to the 21st
-  newline. ~50–200ms saved on multi-MB CSVs.
+- **Bounded NGS summaries**. The output worker collects totals, singleton
+  counts, fixed count bins and up to ten display rows while it emits results.
+  The three views do not require a second scan of the full matrix.
 - **Blob-instead-of-string transfer** from worker → main thread. CSV no longer
   deep-copies through `postMessage`; Blob crosses by reference.
 - **Granular Zustand selectors** in the run screen, plus an isolated

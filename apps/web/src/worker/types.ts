@@ -72,6 +72,8 @@ export interface PipelineLogMsg {
 // the CSV can be tens of MB, and Blob avoids freezing the main thread on
 // the clone. Use `await csvBlob.text()` on the main thread to read it back.
 export interface PipelineOutcome {
+  countSummary?: import("../tools/cdna-display/viz/countSummary").CountSummary;
+  countError?: string;
   runStatsJson: string;
   csvBlob: Blob | null;
   globalUnassigned: number;

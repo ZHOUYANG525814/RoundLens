@@ -8,7 +8,7 @@ function countHeader(samples: string[]) {
   return ["Peptide_Seq", ...samples.map(s => "Count_" + s)];
 }
 
-async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: AbortSignal) {
+async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: AbortSignal, compact = false) {
   const header = countHeader(summary.samples);
   const expected = [header[0], "Dominant_DNA_Seq", ...header.slice(1)].join(",") + ",";
   if (!source) {
@@ -34,16 +34,17 @@ async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: 
         const row = text.slice(pos, end);
         pos = end + 1;
         if (first) {
-          if (!row.startsWith(expected)) throw new Error("Unexpected matrix header.");
+          if (compact ? row !== header.join(",") : !row.startsWith(expected)) throw new Error("Unexpected matrix header.");
           first = false;
           continue;
         }
-        const cells = row.split(",", 2 + sums.length);
-        if (cells.length !== 2 + sums.length || !cells[0] || /["\r]/.test(cells[0] + cells[1])) {
+        const offset = compact ? 1 : 2;
+        const cells = compact ? row.split(",") : row.split(",", 2 + sums.length);
+        if (cells.length !== offset + sums.length || !cells[0] || /["\r]/.test(cells[0] + cells[1])) {
           throw new Error("Invalid count row.");
         }
         for (let i = 0; i < sums.length; i++) {
-          const v = cells[i + 2]!;
+          const v = cells[i + offset]!;
           const n = Number(v);
           if (!/^(0|[1-9]\d*)$/.test(v) || !Number.isSafeInteger(n) || !Number.isSafeInteger(sums[i]! + n)) {
             throw new Error("Invalid count value.");
@@ -51,7 +52,7 @@ async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: 
           sums[i] = sums[i]! + n;
         }
         seen++;
-        cells.splice(1, 1);
+        if (!compact) cells.splice(1, 1);
         batch.push(cells.join(",") + "\n");
       }
       carry = text.slice(pos);
@@ -82,12 +83,13 @@ export function countStream(source: Blob | null, summary: CountSummary) {
 
 // Only look up an exact label on explicit request. Do not associate the
 // existing DNA form value with a row, or infer a reference from abundance.
-export async function findReference(source: Blob | null, summary: CountSummary, id: string, signal: AbortSignal): Promise<CountRow | null> {
+export async function findReference(source: Blob | null, summary: CountSummary, id: string, signal: AbortSignal, compact = false): Promise<CountRow | null> {
+  if (!id || /[,"\r\n]/.test(id)) return null;
   const top = summary.top.find(r => r.id === id);
   if (top) return top;
   const prefix = id + ",";
   let lastYield = performance.now();
-  for await (const batch of matrixRows(source, summary, signal)) {
+  for await (const batch of matrixRows(source, summary, signal, compact)) {
     const match = batch.find(row => row.startsWith(prefix));
     if (match) return { id, counts: match.slice(prefix.length).split(",").map(Number) };
     if (performance.now() - lastYield > 40) {

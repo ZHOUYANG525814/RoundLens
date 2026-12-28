@@ -27,6 +27,8 @@ export interface DriveFileRef {
 }
 
 export interface PipelineJob {
+  /** @deprecated Accepted for wire compatibility. Browser jobs always count with t6. */
+  countsOnly?: boolean;
   localFiles: File[];
   driveFiles: DriveFileRef[];
   /** OAuth bearer for Drive fetches. Required iff driveFiles is non-empty. */
@@ -48,6 +50,7 @@ export interface PipelineJob {
 }
 
 export interface PipelineProgressMsg {
+  partitions?: { done: number; total: number };
   sourceIndex: number;
   fileName: string;
   bytesProcessed: number;
@@ -63,15 +66,10 @@ export interface PipelineLogMsg {
   tag: "info" | "success" | "warning" | "error";
 }
 
-// Serializable pipeline outcome. Maps in core/PipelineResult become plain
-// objects keyed by round name; counter Maps are stripped (consumers can
-// re-derive any per-DNA stats from the CSV).
-//
-// `csvBlob` is a Blob (structured-cloneable by reference across postMessage,
-// not by deep copy) rather than a raw string — for large diverse libraries
-// the CSV can be tens of MB, and Blob avoids freezing the main thread on
-// the clone. Use `await csvBlob.text()` on the main thread to read it back.
+// The NGS browser returns a file-backed CSV in partitioned.file. Legacy
+// analysis consumers keep their original fields and standalone APIs.
 export interface PipelineOutcome {
+  partitioned?: { folder: string; file: File };
   countSummary?: import("../tools/cdna-display/viz/countSummary").CountSummary;
   countError?: string;
   runStatsJson: string;

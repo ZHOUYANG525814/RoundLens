@@ -200,14 +200,17 @@ export class DemultiplexEngine {
   // the TS path byte-for-byte (asserted by the parity test).
   private readonly wasmScorer: WasmScorerLike | undefined;
 
+  private readonly onAcceptedDna: ((round: number, dna: string) => void) | undefined;
+
   constructor(
     rounds: ReadonlyArray<PreprocessedRound>,
     settings: DemultiplexSettings,
-    opts: { wasmScorer?: WasmScorerLike } = {},
+    opts: { wasmScorer?: WasmScorerLike; onAcceptedDna?: (round: number, dna: string) => void } = {},
   ) {
     this.rounds = rounds;
     this.settings = settings;
     this.wasmScorer = opts.wasmScorer;
+    this.onAcceptedDna = opts.onAcceptedDna;
     this.stats = new Map();
     this.dnaCounters = new Map();
     for (const r of rounds) {
@@ -355,11 +358,16 @@ export class DemultiplexEngine {
     // 9. Commit. decodeCds produces a fresh atomized string with no parent
     //    reference, safe to use as a long-lived Map key.
     roundStats.passed_qc++;
-    const cdsStr = decodeCds(cdsBytes);
-    const counter = this.dnaCounters.get(assigned.name)!;
-    counter.set(cdsStr, (counter.get(cdsStr) ?? 0) + 1);
+    this.commitCds(bestRoundIdx, cdsBytes);
 
     return "assigned";
+  }
+
+  private commitCds(round: number, bytes: Uint8Array): void {
+    const dna = decodeCds(bytes);
+    if (this.onAcceptedDna) return this.onAcceptedDna(round, dna);
+    const counter = this.dnaCounters.get(this.rounds[round]!.name)!;
+    counter.set(dna, (counter.get(dna) ?? 0) + 1);
   }
 
   recordLowQuality(): void {
@@ -465,9 +473,7 @@ export class DemultiplexEngine {
     }
 
     roundStats.passed_qc++;
-    const cdsStr = decodeCds(cdsBytes);
-    const counter = this.dnaCounters.get(cfg.name)!;
-    counter.set(cdsStr, (counter.get(cdsStr) ?? 0) + 1);
+    this.commitCds(roundIdx, cdsBytes);
 
     return "assigned";
   }

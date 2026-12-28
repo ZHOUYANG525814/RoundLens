@@ -20,13 +20,13 @@ export const cdnaDisplayTool: Tool = {
   name: "RoundLens",
   shortName: "Next-generation sequencing (NGS)",
   description:
-    "Count peptides and compare their enrichment across selection rounds using short sequencing reads.",
+    "Count peptides from FASTQ files and download one CSV with counts for each round.",
   icon: Dna,
   steps: [
     { id: "inputs", label: "Inputs", blurb: "Rounds and read files", Component: SourcesStep },
     { id: "design", label: "Design", blurb: "Primers and coding sequence", Component: ConfigureStep },
-    { id: "analyze", label: "Analyze", blurb: "Review + run", Component: RunStep },
-    { id: "results", label: "Results", blurb: "Enrichment and quality checks", Component: ResultsStep },
+    { id: "analyze", label: "Analyze", blurb: "Review and count", Component: RunStep },
+    { id: "results", label: "Results", blurb: "Download count CSV", Component: ResultsStep },
   ],
   useCurrentStep: () => useRunStore((s) => s.currentStep),
   useSetStep: () => useRunStore((s) => s.setStep),

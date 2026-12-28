@@ -12,11 +12,7 @@ import {
   terminateCdnaWorker,
 } from "@/worker/cdnaWorkerClient";
 import type { RoundConfigInput } from "@cdna/core";
-import {
-  cdnaZeroCoverage,
-  findDuplicateFastqGroups,
-  zeroCoverageMessage,
-} from "@/lib/runGuards";
+import { findDuplicateFastqGroups } from "@/lib/runGuards";
 import { DriveAuthProvider } from "@/adapters/DriveAuthProvider";
 import { cdnaAnalysisErrors } from "@/lib/cdnaRunValidation";
 import { displayNumberInput, readNumberInput } from "@/lib/numberInput";
@@ -51,7 +47,6 @@ export function RunStep() {
   const errorMessage = useRunStore((s) => s.errorMessage);
   const minMeanPhred = useRunStore((s) => s.minMeanPhred);
   const minMeanPhredCds = useRunStore((s) => s.minMeanPhredCds);
-  const pseudocount = useRunStore((s) => s.pseudocount);
   // Per-round inputs may contain multiple technical shards per round.
   const uiSources = useMemo(() => {
     if (pipelineMode === "per-round") {
@@ -72,9 +67,9 @@ export function RunStep() {
   const analysisErrors = useMemo(() => {
     return cdnaAnalysisErrors({
       projectName, referenceSeq, rounds, pipelineMode, localFiles, driveFiles,
-      previewResults, expectedFileNames, minMeanPhred, minMeanPhredCds, pseudocount,
+      previewResults, expectedFileNames, minMeanPhred, minMeanPhredCds,
     });
-  }, [previewResults, driveFiles, expectedFileNames, localFiles, minMeanPhred, minMeanPhredCds, pipelineMode, projectName, pseudocount, referenceSeq, rounds, total]);
+  }, [previewResults, driveFiles, expectedFileNames, localFiles, minMeanPhred, minMeanPhredCds, pipelineMode, projectName, referenceSeq, rounds, total]);
 
   // Pipe worker bundle/import errors into the run log so they're visible.
   useEffect(() => {
@@ -199,7 +194,7 @@ export function RunStep() {
     s.appendLog({
       text:
         `Pipeline started · mode=${s.pipelineMode} · ${roundsCfg.length} round(s) · ` +
-        `${jobLocalFiles.length + jobDriveFiles.length} file(s) · engine=${s.useWasm ? "WebAssembly" : "TypeScript"}`,
+        `${jobLocalFiles.length + jobDriveFiles.length} file(s) · counting=t6 · read processing=${s.useWasm ? "WebAssembly" : "TypeScript"}`,
       tag: "info",
     });
     try {
@@ -217,6 +212,7 @@ export function RunStep() {
       }
       const outcome = await runInCdnaWorker(
         {
+          countsOnly: true,
           localFiles: jobLocalFiles,
           driveFiles: jobDriveFiles,
           ...(driveToken ? { driveToken } : {}),
@@ -248,9 +244,6 @@ export function RunStep() {
           const latest = useRunStore.getState();
           if (generation === cdnaRunGeneration && latest.status === "running") latest.updateProgress(p);
         },
-        // Pipeline pushes settings recap, filter-funnel
-        // quality summaries, library medians and multiple-testing diagnostics. Each entry is
-        // appended verbatim to the UI's terminal log panel.
         (m) => {
           const latest = useRunStore.getState();
           if (generation === cdnaRunGeneration && latest.status === "running") {
@@ -260,19 +253,9 @@ export function RunStep() {
         driveAuth ? () => driveAuth!.getToken() : undefined,
       );
       if (generation !== cdnaRunGeneration || useRunStore.getState().status !== "running") return;
-      const passed = Object.values(outcome.statsByRound).reduce(
-        (acc, r) => acc + r.passed_qc,
-        0,
-      );
-      const zeroCoverage = cdnaZeroCoverage(outcome);
-      if (zeroCoverage.length > 0) {
-        const msg = zeroCoverageMessage(zeroCoverage);
-        useRunStore.getState().appendLog({ text: msg, tag: "error" });
-        useRunStore.getState().failRun(msg);
-        return;
-      }
+      if (!outcome.partitioned) throw new Error("t6 did not return a count file.");
       useRunStore.getState().appendLog({
-        text: `Pipeline complete · ${outcome.globalUnassigned.toLocaleString()} unassigned · ${passed.toLocaleString()} reads passed quality control`,
+        text: "Count CSV ready for download.",
         tag: "success",
       });
       useRunStore.getState().finishRun(outcome);
@@ -297,11 +280,11 @@ export function RunStep() {
 
   const showProgress = status !== "idle";
   const statusText = {
-    idle: `Ready to analyze ${total} ${total === 1 ? "file" : "files"} across ${rounds.length} rounds.`,
+    idle: `Ready to count ${total} ${total === 1 ? "file" : "files"} across ${rounds.length} rounds.`,
     running: "Reading files, assigning reads to rounds and counting peptides.",
-    done: "Analysis complete.",
-    error: "Analysis stopped with an error.",
-    cancelled: "Analysis cancelled.",
+    done: "Count CSV ready.",
+    error: "Counting stopped with an error.",
+    cancelled: "Counting cancelled.",
   }[status];
 
   return (
@@ -315,7 +298,7 @@ export function RunStep() {
           </div>
           {status !== "running" && (
             <Button size="lg" onClick={start} disabled={analysisErrors.length > 0}>
-              <Play className="mr-1.5 h-4 w-4" /> Run analysis
+              <Play className="mr-1.5 h-4 w-4" /> Count peptides
             </Button>
           )}
           {status === "running" && (
@@ -325,14 +308,18 @@ export function RunStep() {
           )}
         </CardHeader>
 
-        <CardContent className="space-y-3">{analysisErrors.length > 0 && <div className="rounded border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{analysisErrors.map((error) => <div key={error}>• {error}</div>)}</div>}{errorMessage && <div role="alert" className="rounded border border-destructive/50 bg-destructive/5 p-3 text-sm text-destructive">{errorMessage}</div>}</CardContent>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            t6 saves the count CSV in this browser. After the input scan, use Inputs to recover or clear saved counts.
+          </p>
+          {analysisErrors.length > 0 && <div className="rounded border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{analysisErrors.map((error) => <div key={error}>• {error}</div>)}</div>}{errorMessage && <div role="alert" className="rounded border border-destructive/50 bg-destructive/5 p-3 text-sm text-destructive">{errorMessage}</div>}</CardContent>
       </Card>
       </div>
 
       <Card>
         <CardHeader>
           <CardTitle className="text-base">Inputs and design</CardTitle>
-          <CardDescription>Check the files, primers and coding sequence for each round before you run the analysis.</CardDescription>
+          <CardDescription>Check the files, primers and coding sequence for each round before counting.</CardDescription>
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           <div className="rounded bg-muted/40 p-3 text-xs">
@@ -382,19 +369,17 @@ export function RunStep() {
 function NgSettings() {
   const s = useRunStore();
   return <><Card><CardHeader>
-    <CardTitle className="text-base">Quality control and enrichment settings</CardTitle>
+    <CardTitle className="text-base">Quality control settings</CardTitle>
     <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-sm text-muted-foreground">
       <dt>Minimum mean read quality (Phred score)</dt><dd translate="no">{Number.isFinite(s.minMeanPhred) ? s.minMeanPhred : "—"}</dd>
       <dt>Minimum mean coding sequence quality (Phred score)</dt><dd translate="no">{Number.isFinite(s.minMeanPhredCds) ? s.minMeanPhredCds : "—"}</dd>
-      <dt>Enrichment pseudocount (reads per million)</dt><dd translate="no">{Number.isFinite(s.pseudocount) ? s.pseudocount : "—"}</dd>
       <dt>Reads with a stop codon</dt><dd>{s.filterStop ? "Discard" : "Keep"}</dd>
-      <dt>Analysis engine</dt><dd translate="no">{s.useWasm ? "WebAssembly" : "TypeScript"}</dd>
+      <dt>Read processing</dt><dd translate="no">{s.useWasm ? "WebAssembly" : "TypeScript"}</dd>
     </dl>
   </CardHeader><CardContent><details><summary className="cursor-pointer text-sm font-medium">Advanced settings</summary><div className="mt-4 grid gap-4 sm:grid-cols-2">
     <label className="space-y-1 text-xs"><span>Minimum mean read quality (Phred score)</span><Input disabled={s.status === "running"} type="number" min={0} max={40} value={displayNumberInput(s.minMeanPhred)} onChange={(event) => s.setMinMeanPhred(readNumberInput(event.currentTarget))} /></label>
     <label className="space-y-1 text-xs"><span>Minimum mean coding sequence quality (Phred score)</span><Input disabled={s.status === "running"} type="number" min={0} max={40} value={displayNumberInput(s.minMeanPhredCds)} onChange={(event) => s.setMinMeanPhredCds(readNumberInput(event.currentTarget))} /></label>
-    <label className="space-y-1 text-xs"><span>Enrichment pseudocount (reads per million)</span><Input disabled={s.status === "running"} type="number" min={Number.MIN_VALUE} max={100} step={0.5} value={displayNumberInput(s.pseudocount)} onChange={(event) => s.setPseudocount(readNumberInput(event.currentTarget))} /></label>
-    <div className="space-y-3 text-sm"><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.filterStop} onChange={(event) => s.setFilterStop(event.target.checked)} />Discard reads with a stop codon</label><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.useWasm} onChange={(event) => s.setUseWasm(event.target.checked)} />Use the WebAssembly analysis engine</label></div>
+    <div className="space-y-3 text-sm"><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.filterStop} onChange={(event) => s.setFilterStop(event.target.checked)} />Discard reads with a stop codon</label><label className="flex items-center gap-2"><input disabled={s.status === "running"} type="checkbox" checked={s.useWasm} onChange={(event) => s.setUseWasm(event.target.checked)} />Use WebAssembly for read processing</label></div>
   </div></details></CardContent></Card>
   <Card><CardHeader><CardTitle className="text-base">How reads are processed</CardTitle><CardDescription>RoundLens finds the forward primer in each read and uses your chosen coordinates to extract the coding sequence.</CardDescription></CardHeader><CardContent className="space-y-3">
     <div className="grid gap-2 text-xs sm:grid-cols-2">
@@ -404,8 +389,6 @@ function NgSettings() {
       <Fixed label="Sequence normalization" value="uppercase A/C/G/T/N" />
       <Fixed label="Coding sequence positions" value="fixed coordinates after the anchor" />
       <Fixed label="Coding sequence length" value="within the read and divisible by three" />
-      <Fixed label="Dominant DNA ties" value="lexicographically smallest sequence" />
-      <Fixed label="Multiple testing" value="Benjamini–Hochberg false discovery rate correction for each round comparison" />
     </div>
     <div className="rounded-md border bg-muted/30 p-3 text-xs text-muted-foreground">
       <p>{s.pipelineMode === "multiplexed"
@@ -466,6 +449,7 @@ function LogViewer() {
 }
 
 function OverallProgress() {
+  const partitions = useRunStore(s => s.progress?.partitions);
   const startedAt = useRunStore((s) => s.startedAt);
   const finishedAt = useRunStore((s) => s.finishedAt);
   const status = useRunStore((s) => s.status);
@@ -502,6 +486,12 @@ function OverallProgress() {
       driveFiles.some((file) => file.sizeBytes == null || isGzipFastq(file.name));
   }, [pipelineMode, rounds, localFiles, driveFiles]);
 
+  if (partitions) {
+    return <div className="space-y-1.5">
+      <span className="text-xs font-medium">{`Count partitions saved · ${partitions.done}/${partitions.total}`}</span>
+      <Progress value={100 * partitions.done / partitions.total} />
+    </div>;
+  }
   let bytesDone = 0;
   for (const v of Object.values(perSourceBytes)) bytesDone += v;
   const pct = totalKnownBytes > 0 && !hasUnknownTotal
@@ -520,7 +510,7 @@ function OverallProgress() {
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between text-xs">
-        <span className="font-medium">Overall</span>
+        <span className="font-medium">Input scan</span>
         <span className="font-mono text-muted-foreground">
           {`${progressText} · ${formatDuration(elapsed)} elapsed${eta != null ? ` · about ${formatDuration(eta)} remaining` : ""}`}
         </span>
@@ -542,7 +532,7 @@ function PerFileProgress({
   totalBytes: number | null;
 }) {
   const bytesDone = useRunStore((s) => s.perSourceBytes[index] ?? 0);
-  const activeIdx = useRunStore((s) => s.progress?.sourceIndex);
+  const activeIdx = useRunStore((s) => s.progress?.partitions ? undefined : s.progress?.sourceIndex);
   const pct = totalBytes && totalBytes > 0 ? Math.min(100, (bytesDone / totalBytes) * 100) : 0;
   const isActive = activeIdx === index;
 

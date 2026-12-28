@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { existsSync } from "node:fs";
-import { collectFiveDownloads } from "./downloads";
+import { collectFiveDownloads, collectCounts, countCheckpoint } from "./downloads";
 import { resolve } from "node:path";
 import { gunzipSync } from "node:zlib";
 
@@ -20,7 +20,7 @@ function artifact(files: Map<string, Buffer>, suffix: string): Buffer {
   return match[1];
 }
 
-test("browser NGS fault audit preserves intended QC buckets and accepted special sequences", async ({ page, browserName }) => {
+test("browser NGS fault audit preserves intended QC buckets and accepted special sequences", async ({ page }) => {
   test.skip(!HAS_LOCAL_AUDIT_DATA, "Outer mock_data directory is intentionally local and was not generated.");
   test.setTimeout(180_000);
 
@@ -31,12 +31,10 @@ test("browser NGS fault audit preserves intended QC buckets and accepted special
   );
   await page.getByRole("button", { name: /^Continue$/ }).click();
   await page.getByRole("button", { name: /Continue to Analyze/ }).click();
-  await page.getByRole("button", { name: /^Run analysis$/ }).click();
+  await page.getByRole("button", { name: /^Count peptides$/ }).click();
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible({ timeout: 120_000 });
-  await expect(page.getByText("76", { exact: true }).first()).toBeVisible();
-
-  const files = await collectFiveDownloads(page, browserName === "webkit");
-  const stats = JSON.parse(artifact(files, "_run_stats.json").toString("utf8"));
+  const { bytes } = await collectCounts(page);
+  const stats = (await countCheckpoint(page)).stats.qc;
   expect(stats.global_unassigned).toBe(24);
   expect(stats.unassigned_breakdown).toEqual({
     ambiguous: 0,
@@ -56,7 +54,7 @@ test("browser NGS fault audit preserves intended QC buckets and accepted special
     });
   }
 
-  const master = gunzipSync(artifact(files, "_Master_Enrichment_Matrix.csv.gz")).toString("utf8");
+  const master = bytes.toString("utf8");
   const rows = master.trim().split(/\r?\n/);
   expect(rows).toHaveLength(6); // header + five accepted DNA/peptide states
   expect(master).toContain("AAAAAAAAAAAAAAAAAAA");
@@ -66,8 +64,7 @@ test("browser NGS fault audit preserves intended QC buckets and accepted special
   expect(master).toContain("AAALLLLLLLLLLLLLLLL"); // deletion frame artifact, documented
   expect(master).not.toContain("*AAAAAAAAAAAAAAAAAA"); // stop-filtered sequence must be absent
 
-  const combination = gunzipSync(artifact(files, "_Combination_Enrichment_Matrix.csv.gz"));
-  expect(combination.equals(Buffer.from(master))).toBe(true);
+  expect(rows[0]).toBe("Peptide_Seq,Count_Round_0,Count_Round_1,Count_Round_2,Count_Round_3");
 });
 
 test("browser Nanopore fault audit exports exact codons, indel QC, rescue and deduplication", async ({ page, browserName }) => {

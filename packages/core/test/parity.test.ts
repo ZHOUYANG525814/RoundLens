@@ -160,3 +160,22 @@ describe.each([
     assertCsvSubsetEquals(csv, golden);
   });
 });
+
+it.each([true, false])("streams accepted CDS without materializing DNA maps or enrichment (WASM=%s)", async useWasm => {
+  const { rounds, settings } = loadRoundsFromYaml(await readFile(path.join(FIX, "primers.yaml"), "utf8"));
+  const expected = await runFixture(useWasm, 0.5);
+  const observed = new Map(rounds.map(r => [r.name, new Map<string, number>()]));
+  const result = await runPipeline({
+    sources: [fileSource(path.join(FIX, "sample_1k.fastq"))], rounds, settings, useWasm, pseudocount: 0.5,
+    onAcceptedDna(round, dna) {
+      const counter = observed.get(rounds[round]!.name)!;
+      counter.set(dna, (counter.get(dna) ?? 0) + 1);
+    },
+  });
+  expect(observed).toEqual(expected.dnaCounters);
+  expect(result.stats).toEqual(expected.stats);
+  expect(result.unassignedBreakdown).toEqual(expected.unassignedBreakdown);
+  expect([...result.dnaCounters.values()].every(map => map.size === 0)).toBe(true);
+  expect(result.analyzer).toBeNull();
+  expect(JSON.parse(result.runStatsJson)).not.toHaveProperty("statistical_model");
+});

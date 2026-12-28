@@ -20,6 +20,7 @@ import {
   validateProjectName,
 } from "@/lib/validation";
 import { cdnaSourceErrors } from "@/lib/cdnaRunValidation";
+import { CountRecovery } from "./CountRecovery";
 import { RoundFilePicker } from "./ConfigureStep";
 
 const CLIENT_ID = import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined;
@@ -174,11 +175,12 @@ export function SourcesStep() {
 
   return (
     <div className="mx-auto max-w-4xl space-y-6">
+      <CountRecovery />
       <Card className={demoActive ? "ring-2 ring-primary/40" : ""}>
         <CardHeader className="flex flex-row items-start justify-between gap-3">
           <div>
             <CardTitle>Project</CardTitle>
-            <CardDescription>Name that appears on your downloaded artifacts.</CardDescription>
+            <CardDescription>Name used for the count CSV.</CardDescription>
           </div>
           <div className="flex shrink-0 flex-wrap gap-2">
             <input

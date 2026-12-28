@@ -25,3 +25,53 @@ export async function collectFiveDownloads(page: Page, individual: boolean): Pro
     page.off("download", listener);
   }
 }
+
+// The NGS browser contract ends at a single file-backed CSV.
+export async function collectCounts(page: Page) {
+  const button = page.getByRole("button", { name: "Download counts", exact: true });
+  await expect(button).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("button", { name: /^Download/i })).toHaveCount(1);
+  await expect(page.locator('[data-testid^="count-"], [aria-label="Reference label"]')).toHaveCount(0);
+  await expect(page.getByText(/distribution|enrichment|trajectory|pseudocount|singleton|FDR/i)).toHaveCount(0);
+  const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
+  const name = download.suggestedFilename();
+  expect(name).toMatch(/_Counts\.csv$/);
+  const bytes = await readFile(await download.path());
+  return { name, bytes };
+}
+
+export async function countCheckpoint(page: Page, inputName?: string) {
+  const state = await page.evaluate(async (source) => {
+    const root = await navigator.storage.getDirectory();
+    for await (const [name] of root.entries()) {
+      if (!name.startsWith("rl-ngs-t6-")) continue;
+      const dir = await root.getDirectoryHandle(name);
+      const f = await (await dir.getFileHandle("state.json")).getFile();
+      const body = JSON.parse(await f.text()).body;
+      if (!source || body.includes(JSON.stringify(source))) return JSON.parse(body);
+    }
+    throw Error("Missing t6 checkpoint");
+  }, inputName);
+  expect(state.protocol).toBe("roundlens-fastq-t6/v2");
+  expect(state.stats.summary).toBeUndefined();
+  expect(state.stats.zeros).toBeUndefined();
+  expect(state.stats.qc.statistical_model).toBeUndefined();
+  expect(state.next).toBe(state.stats.partitions);
+  expect(state.check).toEqual(state.stats.samples.map((n: string) => state.stats.qc.rounds[n].passed_qc));
+  return state;
+}
+
+export async function expectDemoCounts(page: Page, copies = 1) {
+  const { bytes } = await collectCounts(page);
+  const golden = await readFile(new URL("../../../packages/core/test/fixtures/golden/Master_Enrichment_Matrix.csv", import.meta.url), "utf8");
+  const [header, ...rows] = bytes.toString().trimEnd().split("\n");
+  const [original, ...reference] = golden.trimEnd().split(/\r?\n/);
+  const indices = original!.split(",").flatMap((key, i) => key.startsWith("Count_") ? [i] : []);
+  expect(indices).toHaveLength(2);
+  expect(header).toBe("Peptide_Seq,Count_Round_0,Count_Round_1");
+  expect(rows.sort()).toEqual(reference.map(line => {
+    const cells = line.split(",");
+    return [cells[0], ...indices.map(i => Number(cells[i]) * copies)].join(",");
+  }).sort());
+  return bytes;
+}

@@ -45,3 +45,7 @@ export async function parseCsvInCdnaWorker(
 
 export function terminateCdnaWorker(): void { handle.terminate(); }
 export async function initializeCdnaWorker(): Promise<void> { await handle.getApi(); }
+
+export async function resumeCounts(folder: string, progress: (done: number, total: number) => void) {
+  return (await handle.getApi()).resumeCounts(folder, Comlink.proxy(progress));
+}

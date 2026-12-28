@@ -41,7 +41,7 @@ test("NGS checks round names on Inputs and rechecks the design after a reference
   await expect(cdsStarts).toHaveCount(2);
   await analyze.click();
   await expect(steps.getByRole("button", { name: /Results/ })).toBeDisabled();
-  await page.getByRole("button", { name: "Run analysis" }).click();
+  await page.getByRole("button", { name: "Count peptides" }).click();
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible({ timeout: 20_000 });
 
   await steps.getByRole("button", { name: /Inputs/ }).click();
@@ -51,7 +51,7 @@ test("NGS checks round names on Inputs and rechecks the design after a reference
   await selectedRound.fill(selectedName);
   await next.click();
   await analyze.click();
-  await expect(page.getByRole("button", { name: "Run analysis" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Count peptides" })).toBeEnabled();
   await expect(page.getByRole("button", { name: "View results" })).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });

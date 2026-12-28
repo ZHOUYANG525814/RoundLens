@@ -1,37 +1,55 @@
 # RoundLens
 
-Local browser analysis of multi-round peptide enrichment and targeted Nanopore data.
+RoundLens offers two desktop browser workflows. **NGS** counts peptides in
+FASTQ files and downloads a single CSV. **Nanopore** analyzes predefined
+targets and linked states within individual reads.
 
-RoundLens provides two guided workflows: **next-generation sequencing (NGS)** for peptide counts and enrichment across selection rounds, and **Nanopore** for calls at predefined targets and linked states within individual reads. Both use **Inputs → Design → Analyze → Results**, with quality control summaries and downloadable results.
-
-- Open local FASTQ or FASTQ.gz files and organize them by selection round.
-- Inspect filtering, accepted counts and callable populations alongside enrichment.
-- Export CSV results, QC reports, Methods text and reusable configurations.
+- Open local FASTQ or FASTQ.gz files and organize them by round.
+- Use **Inputs → Design → Analyze → Results** to prepare and save the output.
 - Process reads locally in a desktop browser using Web Workers and WebAssembly. Optional Google Drive input retrieves user-authorized files.
 
 [Open the application](https://roundlens-web.vercel.app/) · [Source code](https://github.com/ZHOUYANG525814/RoundLens)
 
 ## Supported workflows
 
-**NGS:** multiplexed or round-separated short reads are filtered, translated and counted as peptides. The output includes normalized abundance and descriptive enrichment across rounds. Where paired reads need merging, merge them before import.
+**NGS:** multiplexed or round-separated short reads are filtered, translated and counted as peptides. The output contains raw integer counts per round. Where paired reads need merging, merge them before import.
 
 **Targeted Nanopore:** round-separated long reads are aligned to a reference and evaluated at configured targets. Target and linked-combination outputs retain their respective callable populations. This is a targeted analysis workflow; biological-replicate inference is outside the current scope.
 
 ### NGS count results
 
-Use **Download counts** for a table containing only `Peptide_Seq` and the
-integer `Count_*` columns in configured order. It retains the row order of
-the full matrix. The browser streams a projection of the completed table on
-demand. Where available, a native save dialog streams larger outputs directly
-to disk. Other browsers use a local Blob. Storage and memory limits still apply.
-The existing five downloads remain a separate bundle.
+Choose **Count peptides** on the **Analyze** step, then **Download counts**
+on **Results**. Both input layouts use t6 automatically. The single
+uncompressed `<project>_Counts.csv` contains `Peptide_Seq` followed by
+`Count_<round>` columns in the configured order. Rows follow partition
+order and are sorted by peptide within each partition.
 
-The library overview and count distribution use detected sequences as the
-denominator for fractions. A trajectory is available for multiple rounds in the
-configured order. The ten entries are ordered by final count, with ties indicated.
-An optional reference is an exact table label. Empty samples have no frequency.
-Only the summary has bounded storage by design. The upstream analysis and the
-full matrix still depend on the number of distinct sequences and samples.
+The NGS job keeps existing read assignment, quality filters and translation.
+The worker checks each output column against the reads that passed filtering.
+It does not compute frequencies, enrichment, distributions, ranks, tests or
+charts. The UI offers no other result downloads. Existing analysis, chart
+and export interfaces remain available in the codebase for compatibility.
+The browser ignores the old `countsOnly` selector and never falls back to
+an analysis job if counting fails.
+
+The [t6 worker](apps/web/src/worker/t6/count.mjs) packs full peptide keys,
+combines repeated observations, partitions to browser-private storage
+(OPFS), and merges bounded CSV chunks from up to four workers. The NGS form supports
+2–8 rounds and peptides up to 64 residues, including X and retained stops.
+A count above 4,294,967,295 per peptide per round fails explicitly. A secure
+context, OPFS synchronous handles, Web Locks and enough disk quota for the
+partitions and CSV are required. The table budget and disk quota can limit
+a run. File size alone does not predict capacity.
+
+After the scan and initial checkpoint, progress is saved every 16 partitions.
+Reopen **Inputs** in the same browser profile and origin (including port),
+then choose **Resume and verify** to check the committed CSV and finish the
+remaining partitions. Recovery offers the count CSV independently of the open design.
+The v2 checkpoint reader accepts v1 count workspaces and discards their
+display summaries when writing the next checkpoint. An interrupted scan requires the original inputs. Local site
+data includes the result, input names and design and may be evicted.
+Finish downloads before choosing **Clear saved counts**. Standalone t6
+observation files and workspaces use a different format.
 
 ## Naming and compatibility
 
@@ -39,27 +57,9 @@ RoundLens was previously named cDNA-DISPLAY Analyzer. The application name now c
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────────────────────────────┐
-│  apps/web (React + Vite)  — browser shell, swappable                │
-│  ┌─ UI ────────────┐  ┌─ Adapters ─────────┐  ┌─ Worker host ──┐    │
-│  │ 5-step wizard   │  │ DriveAuthProvider  │  │ Comlink RPC →  │    │
-│  │ (Sources →      │  │ DriveFastqSource   │  │ packages/core  │    │
-│  │  Configure →    │  │ LocalFastqSource   │  │ in a Worker    │    │
-│  │  Preview →      │  │ BrowserExporter    │  └────────────────┘    │
-│  │  Run →          │  └────────────────────┘                        │
-│  │  Results)       │                                                │
-│  └─────────────────┘                                                │
-└─────────────────────────────┬───────────────────────────────────────┘
-                              │ (isomorphic, no DOM, no fetch)
-                              ▼
-┌─────────────────────────────────────────────────────────────────────┐
-│  packages/core   — runs unchanged in Worker OR Node                 │
-│   IFastqSource → LineSplitter → Q-filter → Demultiplexer            │
-│   ↓                                       (TS path; WASM hot path)  │
-│   Counter accumulator (Map<DNA, count>) → Analyzer → CSV / JSON     │
-└─────────────────────────────────────────────────────────────────────┘
-```
+The NGS browser worker connects the core FASTQ reader to the t6 counter.
+The CSV is a file in browser-private storage. The Results page downloads
+that file directly and never reads it back into a visualization table.
 
 The split is deliberate:
 
@@ -86,10 +86,12 @@ The split is deliberate:
 | State | Zustand with granular selectors | Progress fires ~60–120×/sec during a run; selectors keep React out of the way. |
 | Build | Vite + pnpm workspaces | Native ESM, zero-config Worker bundling. |
 
-## Correctness — byte-for-byte parity with a Python reference
+## Correctness
 
-The project's hard requirement is that the browser output match the maintained
-desktop Python reference **byte-for-byte** for both supported pseudocounts. The
+The [browser tests](apps/web/e2e/count-results.spec.ts) download the NGS CSV
+and compare peptide keys and integer columns with the existing fixture.
+They check ordinary and gzip inputs, recovery and quota errors. The
+retained core analysis interfaces have separate parity tests. The
 [`test/parity.test.ts`](./packages/core/test/parity.test.ts) suite runs the
 TypeScript pipeline (both pure-TS and WASM scoring paths) on a 1,000-read
 synthetic fixture and asserts:
@@ -136,11 +138,8 @@ Other improvements that came out of the perf review:
 - **Per-RC scratch buffer** in `pipeline.ts` — was allocating a new
   `Uint8Array(150)` for every read that needed an antisense retry (~30–50% of
   reads). Now reuses a grow-on-demand buffer.
-- **Bounded NGS summaries**. The output worker collects totals, singleton
-  counts, fixed count bins and up to ten display rows while it emits results.
-  The three views do not require a second scan of the full matrix.
-- **Blob-instead-of-string transfer** from worker → main thread. CSV no longer
-  deep-copies through `postMessage`; Blob crosses by reference.
+- **NGS CSV downloads** use a file-backed browser URL. Count-only checkpoints
+  retain integrity checks and omit display data.
 - **Granular Zustand selectors** in the run screen, plus an isolated
   `<LogViewer />` that doesn't re-render on progress ticks.
 

@@ -15,7 +15,7 @@ type SourceFields = Pick<RunState,
   "projectName" | "rounds" | "pipelineMode" | "localFiles" | "driveFiles" | "expectedFileNames"
 > & Partial<Pick<SourceChecks, "pendingSourceChecks">>;
 type DesignFields = Pick<RunState, "referenceSeq" | "rounds" | "pipelineMode" | "previewResults">;
-type SettingsFields = Pick<RunState, "minMeanPhred" | "minMeanPhredCds" | "pseudocount">;
+type SettingsFields = Pick<RunState, "minMeanPhred" | "minMeanPhredCds">;
 
 export function cdnaSourceErrors(state: SourceFields): string[] {
   const errors: string[] = [];
@@ -116,10 +116,12 @@ export function cdnaAnalysisErrors(state: SourceFields & DesignFields & Settings
   const errors = [...cdnaSourceErrors(state), ...cdnaDesignErrors(state)];
   if (
     !finiteBetween(state.minMeanPhred, 0, 40) ||
-    !finiteBetween(state.minMeanPhredCds, 0, 40) ||
-    !finiteBetween(state.pseudocount, Number.MIN_VALUE, 100)
+    !finiteBetween(state.minMeanPhredCds, 0, 40)
   ) {
-    errors.push("One or more quality control or enrichment settings are outside the supported range.");
+    errors.push("One or more quality control settings are outside the supported range.");
+  }
+  if (state.rounds.length > 8 || state.rounds.some(r => (r.cdsEnd ?? 0) - (r.cdsStart ?? 1) + 1 > 192)) {
+    errors.push("t6 supports up to 8 rounds and 64 amino acids per peptide.");
   }
   return [...new Set(errors)];
 }

@@ -169,7 +169,7 @@ function DesktopRequired() {
       <main className="w-full max-w-lg rounded-xl border bg-card p-8 text-center shadow-sm">
         <h1 className="text-xl font-semibold">Desktop browser required</h1>
         <p className="mt-3 text-sm leading-6 text-muted-foreground">
-          This enrichment analysis tool runs only in a browser on a desktop or laptop computer.
+          RoundLens runs only in a browser on a desktop or laptop computer.
           Phones and tablets are not supported because processing large sequencing files requires desktop-class memory and file handling.
         </p>
         <p className="mt-3 text-xs text-muted-foreground">

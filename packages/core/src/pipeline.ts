@@ -52,6 +52,9 @@ export interface PipelineRequest {
   /** Use dense column arrays and omit per-variant row objects. Browser
    * production workers enable this; small/reference callers keep rows. */
   compactAnalyzer?: boolean;
+  /** Stream each accepted CDS to an external counter. In this mode DNA
+   * maps stay empty, the analyzer is skipped and run stats contain only QC. */
+  onAcceptedDna?: (round: number, dna: string) => void;
   onCountRow?: (id: string, values: ArrayLike<number>) => void;
 }
 
@@ -134,10 +137,10 @@ export async function runPipeline(req: PipelineRequest): Promise<PipelineResult>
 
   const preprocessed = preprocessRounds(req.rounds);
   const wasmScorer = req.useWasm ? createWasmScorer(preprocessed) : undefined;
-  // Omit the key when no scorer — exactOptionalPropertyTypes disallows `{wasmScorer: undefined}`.
-  const engine = wasmScorer
-    ? new DemultiplexEngine(preprocessed, req.settings, { wasmScorer })
-    : new DemultiplexEngine(preprocessed, req.settings);
+  const engine = new DemultiplexEngine(preprocessed, req.settings, {
+    ...(wasmScorer ? { wasmScorer } : {}),
+    ...(req.onAcceptedDna ? { onAcceptedDna: req.onAcceptedDna } : {}),
+  });
 
   // Settings recap (Phase 6.13): give the user a paper-trail of exactly what
   // the engine ran with. Anchor previews + filter thresholds + run topology.
@@ -147,7 +150,7 @@ export async function runPipeline(req: PipelineRequest): Promise<PipelineResult>
       ` · filterStop=${req.settings.filterStop}` +
       ` · minMeanPhred=${req.settings.minMeanPhred.toFixed(1)}` +
       ` · minMeanPhredCds=${req.settings.minMeanPhredCds.toFixed(1)}` +
-      ` · pseudocount=${req.pseudocount} RPM · FDR=BH`,
+      (req.onAcceptedDna ? " · counts only" : ` · pseudocount=${req.pseudocount} RPM · FDR=BH`),
   );
   const ASCII_DEC = new TextDecoder("latin1");
   for (let i = 0; i < preprocessed.length; i++) {
@@ -335,7 +338,7 @@ export async function runPipeline(req: PipelineRequest): Promise<PipelineResult>
       const counter = engine.dnaCounters.get(cfg.name)!;
       log(
         `  ${desc.name} done in ${dt}s · ${recordsProcessed} reads` +
-          ` · ${s.passed_qc} passed_qc · ${counter.size} unique CDS` +
+          ` · ${s.passed_qc} passed_qc` + (req.onAcceptedDna ? "" : ` · ${counter.size} unique CDS`) +
           sourceQcText,
         sourceTag,
       );
@@ -346,6 +349,19 @@ export async function runPipeline(req: PipelineRequest): Promise<PipelineResult>
         sourceTag,
       );
     }
+  }
+
+  if (req.onAcceptedDna) {
+    const { globalUnassigned, unassignedBreakdown, stats, dnaCounters } = engine;
+    return {
+      globalUnassigned, unassignedBreakdown, stats, dnaCounters, analyzer: null,
+      runStatsJson: JSON.stringify({
+        schema_version: "roundlens-counts/v1",
+        global_unassigned: globalUnassigned,
+        unassigned_breakdown: unassignedBreakdown,
+        rounds: Object.fromEntries(stats),
+      }),
+    };
   }
 
   const tAnalyzer0 = performance.now();

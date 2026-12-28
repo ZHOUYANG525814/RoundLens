@@ -1,6 +1,6 @@
 import * as Comlink from "comlink";
-import { createCountSummary } from "../tools/cdna-display/viz/countSummary";
-import { runPipeline, type PipelineProgress } from "@cdna/core";
+import { runCounts } from "./t6/count.mjs";
+import { runPipeline, translateDna, type PipelineProgress } from "@cdna/core";
 import type { IAuthProvider, IFastqSource } from "@cdna/types";
 import { LocalFastqSource } from "../adapters/LocalFastqSource";
 import { DriveFastqSource } from "../adapters/DriveFastqSource";
@@ -55,51 +55,7 @@ const api = {
     ];
     const names = [...job.localFiles.map((file) => file.name), ...job.driveFiles.map((file) => file.name)];
     const sampleNames = job.rounds.map(round => round.name);
-    const summary = createCountSummary(sampleNames);
-    let countError: string | undefined;
-    const result = await runPipeline({
-      sources,
-      rounds: job.rounds,
-      settings: job.settings,
-      pseudocount: job.pseudocount,
-      useWasm: job.useWasm,
-      compactAnalyzer: true,
-      onCountRow(id, values) {
-        if (countError) return;
-        try { summary.accept(id, values); }
-        catch { countError = "A count could not be represented exactly. Check the full output."; }
-      },
-      onProgress: (progress: PipelineProgress) => onProgress?.({
-        sourceIndex: progress.sourceIndex,
-        fileName: names[progress.sourceIndex] ?? "",
-        bytesProcessed: progress.bytesProcessed,
-        totalBytes: progress.totalBytes,
-        recordsProcessed: progress.recordsProcessed,
-      }),
-      ...(onLog ? { onLog } : {}),
-      ...(job.mode === "per-round" && job.sourceRoundIndices
-        ? { sourceRoundIndices: job.sourceRoundIndices }
-        : {}),
-    });
-
-    const statsByRound: PipelineOutcome["statsByRound"] = {};
-    for (const [round, stats] of result.stats) statsByRound[round] = stats;
-    const csvParts = result.analyzer?.csvParts ?? null;
-    const csvBlob = csvParts ? new Blob(csvParts, { type: "text/csv" }) : null;
-    if (csvParts) csvParts.length = 0;
-    const libraryMedianEnrich = result.analyzer?.libraryMedianEnrich ?? {};
-    const hitCounts: PipelineOutcome["hitCounts"] = [];
-    if (result.analyzer) {
-      const roundNames = job.rounds.map((round) => round.name);
-      const first = roundNames[0];
-      for (const current of roundNames.slice(1)) {
-        const qColumn = `FDR_q_${current}_vs_${first}`;
-        const { q05, q01 } = result.analyzer.fdrHitCounts[qColumn] ?? { q05: 0, q01: 0 };
-        hitCounts.push({ label: `${current} vs ${first}`, q05, q01, total: result.analyzer.rowCount });
-      }
-    }
-    result.dnaCounters.clear();
-    const provenance = await buildRunProvenance({
+    const provenanceForJob = () => buildRunProvenance({
       localFiles: job.localFiles,
       driveFiles: job.driveFiles,
       ...(job.sourceRoundIndices ? { sourceRoundIndices: job.sourceRoundIndices } : {}),
@@ -108,30 +64,50 @@ const api = {
       configVersion: "cdna-display-config/v2",
       runtime: { scoringEngine: job.useWasm ? "cdna-wasm" : "typescript" },
     });
-    // Keep the original files available even if a summary check fails.
-    let countSummary: PipelineOutcome["countSummary"];
-    if (!countError) {
-      try {
-        countSummary = summary.finish(result.analyzer?.rowCount ?? 0,
-          sampleNames.map(n => result.stats.get(n)?.passed_qc ?? 0));
-      } catch {
-        countError = "Count totals do not match the QC report. The simplified table and charts are unavailable.";
-      }
-    }
-    const runStats = JSON.parse(result.runStatsJson) as Record<string, unknown>;
-    runStats.provenance = provenance;
-    return {
-      runStatsJson: JSON.stringify(runStats, null, 2),
-      ...(countError ? { countError } : {}),
-      ...(countSummary ? { countSummary } : {}),
-      csvBlob,
-      globalUnassigned: result.globalUnassigned,
-      unassignedBreakdown: result.unassignedBreakdown,
-      statsByRound,
-      roundNames: job.rounds.map((round) => round.name),
-      libraryMedianEnrich,
-      hitCounts,
+    let lastProgress: PipelineProgressMsg | undefined;
+    const request = {
+      sources,
+      rounds: job.rounds,
+      settings: job.settings,
+      pseudocount: job.pseudocount,
+      useWasm: job.useWasm,
+      onProgress: (progress: PipelineProgress) => {
+        lastProgress = {
+          ...progress, fileName: names[progress.sourceIndex] ?? "",
+        };
+        onProgress?.(lastProgress);
+      },
+      ...(job.mode === "per-round" && job.sourceRoundIndices
+        ? { sourceRoundIndices: job.sourceRoundIndices }
+        : {}),
     };
+    // All browser jobs end at the partitioned CSV. The core analysis API
+    // remains independent of this entry point, even for older job payloads.
+    const inputBytes = [...job.localFiles.map(f => f.size), ...job.driveFiles.map(f => f.sizeBytes ?? 0)]
+      .reduce((sum, n) => sum + n, 0);
+    return runCounts({
+      samples: sampleNames,
+      length: Math.max(...job.rounds.map(r => (r.cdsEnd - r.cdsStart + 1) / 3)),
+      inputBytes,
+      async consume(accept) {
+        const qc = await runPipeline({
+          ...request,
+          onAcceptedDna(round, dna) { accept(round, translateDna(dna)); },
+        });
+        return {
+          ...JSON.parse(qc.runStatsJson),
+          settings: job.settings, design: job.rounds,
+          provenance: await provenanceForJob(),
+        };
+      },
+    }, (done, total) => {
+      if (lastProgress) onProgress?.({ ...lastProgress, partitions: { done, total } });
+      if (done === 0) onLog?.({ text: "Input scan complete. Saving count partitions…", tag: "info" });
+    });
+  },
+
+  async resumeCounts(folder: string, progress: (done: number, total: number) => void) {
+    return runCounts({ folder }, progress);
   },
 
   async parseCsv(blob: Blob, options: StreamCsvOptions = {}): Promise<StreamCsvResult> {

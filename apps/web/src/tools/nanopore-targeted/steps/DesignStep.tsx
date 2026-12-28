@@ -5,7 +5,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { targetedDesignErrors, useTargetedNanoporeStore } from "@/state/useTargetedNanoporeStore";
-import { parseReferenceInput, SINGLE_REFERENCE_ERROR } from "@/lib/validation";
+import { parseReferenceInput } from "@/lib/validation";
 import { NANOPORE_INPUT_LIMITS } from "../inputValidation";
 import { aminoAcidTargetLabel } from "../targetNaming";
 import { displayNumberInput, readNumberInput } from "@/lib/numberInput";
@@ -14,7 +14,7 @@ export function DesignStep() {
   const s = useTargetedNanoporeStore();
   const [direct, setDirect] = useState("");
   const [directError, setDirectError] = useState<string | null>(null);
-  const [invalidReference, setInvalidReference] = useState<string | null>(null);
+  const [invalidReference, setInvalidReference] = useState<{ text: string; error: string } | null>(null);
   const reference = normalizeReference(s.referenceSeq);
   const cdsEnd = s.cdsEnd;
   const codons = useMemo(() => {
@@ -67,15 +67,15 @@ export function DesignStep() {
 
   return <div className="space-y-6">
     <Card><CardHeader><CardTitle>Reference and coding sequence</CardTitle><CardDescription>Paste the full amplified sequence (amplicon) in the coding orientation. If the coding sequence is on the reverse strand, paste the reverse complement of the entire amplicon.</CardDescription></CardHeader>
-      <CardContent className="space-y-3"><Textarea translate="no" className="min-h-32 font-mono" placeholder="Amplicon reference (FASTA header optional)" value={invalidReference ?? s.referenceSeq} onChange={(e) => {
+      <CardContent className="space-y-3"><Textarea translate="no" className="min-h-32 font-mono" placeholder="Amplicon reference (FASTA header optional)" value={invalidReference?.text ?? s.referenceSeq} onChange={(e) => {
         const text = e.target.value;
-        const sequence = parseReferenceInput(text);
-        setInvalidReference(sequence === null ? text : null);
+        const { sequence, error } = parseReferenceInput(text);
+        setInvalidReference(error ? { text, error } : null);
         const shouldInitializeEnd = s.cdsEnd === 0 && s.referenceSeq.length === 0;
-        s.setReferenceSeq(sequence ?? "");
+        s.setReferenceSeq(sequence);
         if (shouldInitializeEnd && sequence) s.setCds({ cdsEnd: sequence.length });
       }} />
-      {invalidReference !== null && <p role="alert" className="text-xs text-destructive">{SINGLE_REFERENCE_ERROR}</p>}
+      {invalidReference !== null && <p role="alert" className="text-xs text-destructive">{invalidReference.error}</p>}
       <p id="nanopore-coding-coordinates" className="text-sm text-muted-foreground">The coding sequence (CDS) is the part of the reference that encodes the amino acid sequence you are studying. Enter its first and last bases, counting from 1 at the start of the pasted reference. Both ends are included. For example, bases 4 through 12 cover three codons of three bases each.</p>
       <div className="grid grid-cols-2 gap-3"><label className="text-xs">Coding sequence start<Input aria-describedby="nanopore-coding-coordinates" type="number" min={1} max={reference.length || undefined} step={1} value={displayNumberInput(s.cdsStart)} onChange={(e) => s.setCds({ cdsStart: readNumberInput(e.currentTarget) })} /></label><label className="text-xs">Coding sequence end<Input aria-describedby="nanopore-coding-coordinates" type="number" min={1} max={reference.length || undefined} step={1} value={displayNumberInput(cdsEnd)} onChange={(e) => s.setCds({ cdsEnd: readNumberInput(e.currentTarget) })} /></label></div></CardContent></Card>
 

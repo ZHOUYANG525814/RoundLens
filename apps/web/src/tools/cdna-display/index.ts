@@ -26,7 +26,7 @@ export const cdnaDisplayTool: Tool = {
     { id: "inputs", label: "Inputs", blurb: "Rounds and read files", Component: SourcesStep },
     { id: "design", label: "Design", blurb: "Primers and coding sequence", Component: ConfigureStep },
     { id: "analyze", label: "Analyze", blurb: "Review and count", Component: RunStep },
-    { id: "results", label: "Results", blurb: "Download count CSV", Component: ResultsStep },
+    { id: "results", label: "Results", blurb: "Counts and quality control", Component: ResultsStep },
   ],
   useCurrentStep: () => useRunStore((s) => s.currentStep),
   useSetStep: () => useRunStore((s) => s.setStep),

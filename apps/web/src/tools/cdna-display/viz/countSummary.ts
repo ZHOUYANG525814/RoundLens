@@ -30,7 +30,7 @@ function bucket(n: number): number {
   return lo;
 }
 
-export function createCountSummary(samples: readonly string[]) {
+export function createCountSummary(samples: readonly string[], includeTop = true) {
   if (!samples.length || new Set(samples).size !== samples.length) throw new Error("Invalid result columns.");
   const summary: CountSummary = {
     samples: [...samples], labels: [...labels], rows: 0, top: [], tied: 0,
@@ -54,6 +54,7 @@ export function createCountSummary(samples: readonly string[]) {
       c.hist[b] = c.hist[b]! + 1;
     }
     summary.rows++;
+    if (!includeTop) return;
     const n = counts[last]!;
     if (!n) return;
     // The existing file is in a different order. Compare the full key on

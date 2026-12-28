@@ -198,16 +198,12 @@ export function RunStep() {
       tag: "info",
     });
     try {
-      // Drive bearer token: prefer the one stashed by the Sources flow
-      // (multiplexed mode). For per-round Drive picks we read from the
-      // DriveAuthProvider's sessionStorage cache so an Inputs-time pick
-      // still has a valid token to ship to the worker.
       let driveToken: string | undefined;
       let driveAuth: DriveAuthProvider | undefined;
       if (jobDriveFiles.length > 0) {
         if (!CLIENT_ID) throw new Error("Google Drive OAuth is not configured.");
         driveAuth = new DriveAuthProvider({ clientId: CLIENT_ID });
-        driveToken = await driveAuth.getToken();
+        driveToken = await driveAuth.getRunToken();
         if (generation !== cdnaRunGeneration || useRunStore.getState().status !== "running") return;
       }
       const outcome = await runInCdnaWorker(
@@ -250,7 +246,7 @@ export function RunStep() {
             latest.appendLog({ text: m.text, tag: m.tag });
           }
         },
-        driveAuth ? () => driveAuth!.getToken() : undefined,
+        driveAuth ? () => driveAuth!.getRunToken() : undefined,
       );
       if (generation !== cdnaRunGeneration || useRunStore.getState().status !== "running") return;
       if (!outcome.partitioned) throw new Error("t6 did not return a count file.");

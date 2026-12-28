@@ -39,18 +39,33 @@ export class DriveFastqSource implements IFastqSource {
       headers: { Authorization: `Bearer ${token}` },
     };
     if (signal) init.signal = signal;
-    console.log(`[drive] fetching file ${this.meta.id} (${this.meta.name})`);
     const res = await fetch(url, init);
-    if (!res.ok) {
-      const body = await res.text().catch(() => "");
-      throw new Error(
-        `Drive fetch failed for ${this.meta.name} (id=${this.meta.id}): ` +
-          `HTTP ${res.status} ${res.statusText}${body ? ` — ${body}` : ""}`,
-      );
+    const { name, sizeBytes } = this.meta;
+    if (!res.ok || res.status === 206) {
+      await res.body?.cancel().catch(() => {});
+      const hint = res.status === 401 ? " Sign in to Drive again on Inputs." :
+        res.status === 206 ? " Only a partial file was returned." : "";
+      throw new Error(`Drive fetch failed for ${name} (HTTP ${res.status}).${hint}`);
     }
-    if (!res.body) {
-      throw new Error("Drive response has no body — cannot stream.");
+    if (!res.body) throw new Error(`No Drive response body for ${name}.`);
+    if (/^(?:text\/html|application\/json)\b/i.test(res.headers.get("content-type") ?? "")) {
+      await res.body.cancel().catch(() => {});
+      throw new Error(`Drive did not return a FASTQ file for ${name}.`);
     }
-    return res.body;
+    // Count the original file bytes before gzip decompression. A changed
+    // or incomplete remote file must not silently contribute partial counts.
+    let bytes = 0;
+    return res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+      flush() {
+        if (!bytes) throw new Error(`Drive file is empty: ${name}.`);
+        if (sizeBytes != null && bytes !== sizeBytes) {
+          throw new Error(`Drive file size changed or download incomplete for ${name}. Reselect the file and try again.`);
+        }
+      },
+    }));
   }
 }

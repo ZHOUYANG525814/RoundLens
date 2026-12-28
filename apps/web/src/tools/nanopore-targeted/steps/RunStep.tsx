@@ -167,7 +167,7 @@ export function RunStep() {
       let driveToken: string | undefined;
       if (driveFiles.length) {
         if (!CLIENT_ID) throw new Error("Google Drive OAuth is not configured.");
-        driveToken = await new DriveAuthProvider({ clientId: CLIENT_ID }).getToken();
+        driveToken = await new DriveAuthProvider({ clientId: CLIENT_ID }).getRunToken();
         if (generation !== targetedRunGeneration || useTargetedNanoporeStore.getState().runState.status !== "running") return;
       }
 
@@ -209,7 +209,7 @@ export function RunStep() {
           }
         },
         driveFiles.length
-          ? () => new DriveAuthProvider({ clientId: CLIENT_ID! }).getToken()
+          ? () => new DriveAuthProvider({ clientId: CLIENT_ID! }).getRunToken()
           : undefined,
       );
 

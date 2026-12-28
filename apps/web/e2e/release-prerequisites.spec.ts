@@ -46,7 +46,7 @@ for (const mode of ["pooled", "per-round", "Nanopore"] as const) {
     if (mode === "per-round") {
       await page.getByRole("button", { name: "One or more shards per round" }).click();
       await files.nth(0).setInputFiles(fastq("baseline.fastq"));
-      await files.nth(1).setInputFiles(fastq("selection.fastq"));
+      for (let i = 1; i < await files.count(); i++) await files.nth(i).setInputFiles(fastq(`selection-${i}.fastq`));
     }
     const next = page.getByRole("button", { name: nanopore ? "Continue to Design" : "Continue", exact: true });
     await expect(next).toBeEnabled();

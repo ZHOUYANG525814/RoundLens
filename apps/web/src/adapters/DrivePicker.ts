@@ -27,6 +27,7 @@ function loadGapi(): Promise<void> {
     s.onerror = () => reject(new Error(`Failed to load ${GAPI_SCRIPT_SRC}`));
     document.head.appendChild(s);
   });
+  gapiLoadPromise.catch(() => { gapiLoadPromise = null; });
   return gapiLoadPromise;
 }
 
@@ -43,6 +44,7 @@ function loadPickerLib(): Promise<void> {
       });
     });
   })();
+  pickerLoadPromise.catch(() => { pickerLoadPromise = null; });
   return pickerLoadPromise;
 }
 
@@ -104,7 +106,6 @@ export async function showDrivePicker(opts: ShowPickerOptions): Promise<PickedFi
         .enableFeature(picker.Feature.MULTISELECT_ENABLED)
         .enableFeature(picker.Feature.SUPPORT_DRIVES)
         .setCallback((resp) => {
-          console.log("[picker] callback fired with action:", resp.action, resp);
           if (resp.action === picker.Action.PICKED) {
             const docs = resp.docs ?? [];
             resolve(

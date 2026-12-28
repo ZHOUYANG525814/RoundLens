@@ -45,7 +45,7 @@ export function isDriveSignedIn(): boolean {
 
 /** Marker the caller writes before triggering a redirect; we read it after the
  *  return navigation to decide what to auto-resume (e.g. open the Picker). */
-export type PendingAction = "open_picker" | null;
+export type PendingAction = "open_picker" | "return_per_round" | "return_nanopore" | null;
 
 export interface DriveAuthOptions {
   clientId: string;
@@ -119,6 +119,15 @@ export class DriveAuthProvider implements IAuthProvider {
     sessionStorage.removeItem(TOKEN_KEY);
   }
 
+  /** A redirect during a job destroys the current tab's files and workers.
+   * Only the explicit sign-in / picker flow may start a redirect. */
+  async getRunToken(): Promise<string> {
+    if (!this.cache || !this.isSignedIn()) {
+      throw new Error("Drive authorization expired. Sign in again on Inputs, reselect the files and restart the run.");
+    }
+    return this.cache.token;
+  }
+
   /** Return a valid access token. If we don't have one, navigate the tab to
    *  Google's OAuth page — *this method never resolves in that case*; the
    *  page reloads and the caller's `await` is discarded. */
@@ -159,6 +168,14 @@ export class DriveAuthProvider implements IAuthProvider {
       sessionStorage.removeItem(PENDING_KEY);
     } else {
       sessionStorage.setItem(PENDING_KEY, action);
+    }
+  }
+
+  static pendingAction(): PendingAction {
+    try {
+      return sessionStorage.getItem(PENDING_KEY) as PendingAction;
+    } catch {
+      return null;
     }
   }
 

@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { TARGETED_USER_DEFAULTS, useTargetedNanoporeStore, targetedSourceErrors } from "@/state/useTargetedNanoporeStore";
-import { DriveAuthProvider, isDriveSignedIn } from "@/adapters/DriveAuthProvider";
+import { DriveAuthProvider } from "@/adapters/DriveAuthProvider";
 import { showDrivePicker } from "@/adapters/DrivePicker";
 import { sanitizeProjectName } from "@/lib/validation";
 import { NANOPORE_INPUT_LIMITS, peekNanoporeFastq, validateNanoporeDriveFile } from "../inputValidation";
@@ -26,7 +26,11 @@ export function InputsStep() {
     setDriveError(null);
     if (!CLIENT_ID || !API_KEY) { setDriveError("Google Drive is not configured on this deployment."); return; }
     const auth = new DriveAuthProvider({ clientId: CLIENT_ID });
-    if (!isDriveSignedIn()) sessionStorage.setItem("cdna_drive_pending_action", "open_picker");
+    if (!auth.isSignedIn()) {
+      if (s.rounds.some(round => round.files.length) &&
+          !window.confirm("Drive sign-in reloads this page. You will need to select your files again. Continue?")) return;
+      DriveAuthProvider.setPendingAction("return_nanopore");
+    }
     const token = await auth.getToken();
     if (!active()) return;
     const current = useTargetedNanoporeStore.getState();
@@ -106,7 +110,7 @@ export function InputsStep() {
         progress: null, perSourceBytes: {}, log: [],
       },
     });
-    setFileErrors([]); setDriveError(null);
+    setFileErrors([]); setDriveError(null); setConfigMessage(null);
   };
 
   return <div className="space-y-6">
@@ -131,7 +135,7 @@ export function InputsStep() {
         {driveError && <p className="text-sm text-destructive">{driveError}</p>}
         {configMessage && <p className={`rounded border p-2 text-xs ${configMessage.tone === "error" ? "border-destructive/40 text-destructive" : configMessage.tone === "warning" ? "border-amber-400/50 text-amber-700 dark:text-amber-400" : "border-emerald-500/40 text-emerald-700 dark:text-emerald-400"}`}>{configMessage.text}</p>}
         {fileErrors.length > 0 && <div className="rounded border border-destructive/40 bg-destructive/5 p-2 text-xs text-destructive"><div className="mb-1 flex justify-between"><strong>Rejected by input whitelist</strong><button aria-label="Clear rejected-file messages" onClick={() => setFileErrors([])}>clear</button></div>{fileErrors.map((error, i) => <div key={`${error}:${i}`}>• {error}</div>)}</div>}
-        <p className="text-xs text-muted-foreground">Accepted: .fastq, .fq, .fastqsanger, .fastq.gz, .fq.gz, .fastqsanger.gz. The first decompressed record is checked before acceptance.</p>
+        <p className="text-xs text-muted-foreground">Accepted: .fastq, .fq, .fastqsanger, .fastq.gz, .fq.gz, .fastqsanger.gz. Local files are checked at selection. Drive files are read during analysis.</p>
       </CardContent></Card>
 
     {errors.length > 0 && <div className="rounded border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{errors.map((e) => <div key={e}>• {e}</div>)}</div>}

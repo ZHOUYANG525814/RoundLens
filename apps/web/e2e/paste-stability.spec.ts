@@ -118,3 +118,93 @@ test("translated forms stay editable after repeated paste, stale file completion
   await expect(reference).toHaveValue(draft);
   expect(errors).toEqual([]);
 });
+
+test("translated NGS form preserves invalid DNA drafts, blocks silent primer truncation and recovers", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Try with demo data" }).click();
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  const reference = page.getByPlaceholder(/Paste sequence here/);
+  const next = page.getByRole("button", { name: "Continue to Analyze" });
+  const original = await reference.inputValue();
+  await wrapText(page);
+  const invalid = original.slice(0, 36) + "R-" + original.slice(36);
+  await paste(page, reference, invalid);
+  await expect(reference).toHaveValue(invalid);
+  await expect(page.getByText(/unsupported characters/).first()).toBeVisible();
+  await expect(next).toBeDisabled();
+  await wrapText(page);
+  await paste(page, reference, ">reference\n" + original.toLowerCase());
+  await expect(reference).toHaveValue(original);
+  await expect(next).toBeEnabled();
+  const primer = page.getByPlaceholder("e.g. AAACTTTAAGAAGGAGATATACAT").first();
+  const saved = await primer.inputValue();
+  for (const bad of [saved + "?", "G".repeat(101)]) {
+    await paste(page, primer, bad);
+    await expect(primer).toHaveValue(bad);
+    await expect(next).toBeDisabled();
+    await wrapText(page);
+  }
+  await paste(page, primer, saved.slice(0, 4) + " " + saved.slice(4).toLowerCase());
+  await expect(primer).toHaveValue(saved);
+  await expect(next).toBeEnabled();
+  const file = page.locator('input[accept=".fasta,.fa,.txt"]');
+  await file.setInputFiles({ name: "invalid.fa", mimeType: "text/plain", buffer: Buffer.from(invalid) });
+  await expect(reference).toHaveValue(invalid);
+  await expect(next).toBeDisabled();
+  await file.setInputFiles({ name: "large.fa", mimeType: "text/plain", buffer: Buffer.alloc(2 * 1024 * 1024 + 1) });
+  await expect(page.getByText(/exceeds 2 MiB/)).toBeVisible();
+  await expect(next).toBeDisabled();
+  await paste(page, reference, original);
+  await expect(next).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
+test("translated Nanopore reference refuses malformed FASTA and recovers on a valid paste", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto("/");
+  await page.getByRole("button", { name: "Nanopore" }).click();
+  await page.getByRole("button", { name: "Load demo" }).click();
+  await page.getByRole("button", { name: "Continue to Design" }).click();
+  const ref = page.getByPlaceholder(/Amplicon reference/);
+  const original = await ref.inputValue();
+  const next = page.getByRole("button", { name: "Continue to Analyze" });
+  for (const bad of [original + "!", ">first\n" + original + "\n>second\nACGT"]) {
+    await wrapText(page);
+    await paste(page, ref, bad);
+    await expect(ref).toHaveValue(bad);
+    await expect(next).toBeDisabled();
+  }
+  await wrapText(page);
+  await paste(page, ref, ">one\n" + original.toLowerCase());
+  await expect(next).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
+test("bad files never enter pooled counts and demo replacement clears stale errors after translation", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.goto("/");
+  await page.getByLabel("Project name", { exact: true }).fill("invalid_files");
+  await wrapText(page);
+  const files = page.locator('input[type="file"][multiple]');
+  await files.setInputFiles([
+    ["empty.fastq", ""], ["wrong.txt", "abc"], ["truncated.fq", "@r\nACGT\n+\nIII\n"],
+    ["fake.fastq.gz", "not gzip"], ["wrong.fastq", ">fasta\nACGT\n"],
+  ].map(([name, content]) => ({ name: name!, mimeType: "application/octet-stream", buffer: Buffer.from(content!) })));
+  await expect(page.getByText("5 files had issues:")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeDisabled();
+  await wrapText(page);
+  await page.locator('input[type="file"][accept*="application/json"]').setInputFiles({
+    name: "bad.json", mimeType: "application/json", buffer: Buffer.from("{"),
+  });
+  await expect(page.getByText(/not valid JSON/)).toBeVisible();
+  await wrapText(page);
+  await page.getByRole("button", { name: "Try with demo data" }).click();
+  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await expect(page.getByText(/files had issues|not valid JSON/)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeEnabled();
+  expect(errors).toEqual([]);
+});

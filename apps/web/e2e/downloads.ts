@@ -26,13 +26,41 @@ export async function collectFiveDownloads(page: Page, individual: boolean): Pro
   }
 }
 
-// The NGS browser contract ends at a single file-backed CSV.
+// Keep parity, cancellation and recovery tests on the original golden inputs,
+// independent of the four-round teaching example.
+export async function loadParityFixture(page: Page) {
+  const { parse } = await import("yaml");
+  const folder = new URL("../../../packages/core/test/fixtures/", import.meta.url);
+  const primers = parse(await readFile(new URL("primers.yaml", folder), "utf8"));
+  const rounds = Object.keys(primers.rounds).map(name => {
+    const r = primers.rounds[name];
+    return { name, fwPrimer: r.fw_primer, rvPrimer: r.rv_primer, cdsStart: r.cds_start, cdsEnd: r.cds_end, expectedFileNames: [] };
+  });
+  const config = {
+    project: "parity", schemaVersion: "cdna-display-config/v2", calculationModel: "rpm-pseudocount-v1",
+    pseudocountUnit: "RPM", pipelineMode: "multiplexed", rounds,
+    sources: { expectedFileNames: ["sample_1k.fastq"] },
+    reference: rounds.map(r => r.fwPrimer + "A".repeat(r.cdsEnd) + "CAATCGATCGATCGATCGATGC").join("NNNNN"),
+    fixedSafeguards: { adaptivePrimerMatching: true },
+    settings: { filterStop: true, useWasm: true, minMeanPhred: 20, minMeanPhredCds: 20, pseudocount: 0.5 },
+  };
+  await page.locator('input[type="file"][accept*="application/json"]').setInputFiles({
+    name: "parity.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(config)),
+  });
+  await expect(page.getByText(/Project config imported/)).toBeVisible();
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name: "sample_1k.fastq", mimeType: "text/plain", buffer: await readFile(new URL("sample_1k.fastq", folder)),
+  });
+  await expect(page.getByRole("button", { name: "Remove sample_1k.fastq" })).toBeVisible();
+}
+
+// The count CSV is available independently of the optional visual summary.
 export async function collectCounts(page: Page) {
   const button = page.getByRole("button", { name: "Download counts", exact: true });
   await expect(button).toBeVisible({ timeout: 20_000 });
   await expect(page.getByRole("button", { name: /^Download/i })).toHaveCount(1);
-  await expect(page.locator('[data-testid^="count-"], [aria-label="Reference label"]')).toHaveCount(0);
-  await expect(page.getByText(/distribution|enrichment|trajectory|pseudocount|singleton|FDR/i)).toHaveCount(0);
+  await expect(page.locator('[data-testid="count-trajectory"], [aria-label="Reference label"]')).toHaveCount(0);
+  await expect(page.getByText(/enrichment|trajectory|pseudocount|FDR/i)).toHaveCount(0);
   const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);
   const name = download.suggestedFilename();
   expect(name).toMatch(/_Counts\.csv$/);
@@ -61,7 +89,7 @@ export async function countCheckpoint(page: Page, inputName?: string) {
   return state;
 }
 
-export async function expectDemoCounts(page: Page, copies = 1) {
+export async function expectParityCounts(page: Page, copies = 1) {
   const { bytes } = await collectCounts(page);
   const golden = await readFile(new URL("../../../packages/core/test/fixtures/golden/Master_Enrichment_Matrix.csv", import.meta.url), "utf8");
   const [header, ...rows] = bytes.toString().trimEnd().split("\n");

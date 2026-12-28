@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { ArrowLeft, ArrowRight, FileUp, X, Cloud } from "lucide-react";
-import { DriveAuthProvider } from "@/adapters/DriveAuthProvider";
+import { DriveAuthProvider, isDriveSignedIn } from "@/adapters/DriveAuthProvider";
 import { showDrivePicker } from "@/adapters/DrivePicker";
 import type { CdnaRoundSource, DriveFileRef } from "@/state/useRunStore";
 import { useRunStore } from "@/state/useRunStore";
@@ -12,10 +12,8 @@ import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
 import {
   LIMITS,
-  SINGLE_REFERENCE_ERROR,
   parseReferenceInput,
   peekFastq,
-  sanitizeDna,
   sanitizeRoundName,
   validateDriveFastqRef,
   validateFastqFileSync,
@@ -40,7 +38,7 @@ export function ConfigureStep() {
 
   const fastaInput = useRef<HTMLInputElement>(null);
   const referenceRevision = useRef(0);
-  const [invalidReference, setInvalidReference] = useState<string | null>(null);
+  const [invalidReference, setInvalidReference] = useState<{ text: string; error: string } | null>(null);
   const [fileMessage, setFileMessage] = useState<string | null>(null);
   const perRound = pipelineMode === "per-round";
 
@@ -48,14 +46,18 @@ export function ConfigureStep() {
 
   const applyReference = (text: string) => {
     setFileMessage(null);
-    const sequence = parseReferenceInput(text);
-    setInvalidReference(sequence === null ? text : null);
-    setReferenceSeq(sequence ?? "");
+    const { sequence, error } = parseReferenceInput(text);
+    setInvalidReference(error ? { text, error } : null);
+    setReferenceSeq(sequence);
   };
 
   const onFasta = async (file: File) => {
     const revision = ++referenceRevision.current;
     applyReference("");
+    if (file.size > 2 * 1024 * 1024) {
+      setFileMessage("Reference file exceeds 2 MiB. Select a single FASTA record of up to 50,000 bases.");
+      return;
+    }
     setFileMessage("Reading reference file…");
     try {
       const text = await file.text();
@@ -67,7 +69,7 @@ export function ConfigureStep() {
     }
   };
 
-  const refError = invalidReference === null ? validateReference(referenceSeq) : SINGLE_REFERENCE_ERROR;
+  const refError = invalidReference?.error ?? validateReference(referenceSeq);
   // A page translator can wrap individual text nodes. Keep the count and
   // validation message in one string so updating it replaces the text safely.
   const referenceStatus = fileMessage ?? `${referenceSeq.length} ${referenceSeq.length === 1 ? "nucleotide" : "nucleotides"}${refError ? ` — ${refError}` : ""}`;
@@ -83,14 +85,15 @@ export function ConfigureStep() {
           <CardTitle>Reference sequence</CardTitle>
           <CardDescription>
             Paste the reference strand of deoxyribonucleic acid (DNA) in the 5′ to 3′ direction.
-            A FASTA record can include one header line beginning with &gt;. Only the bases A, C, G, T and N are kept.
+            A FASTA record can include one header line beginning with &gt;. Use A, C, G, T and N. Spaces and line breaks are ignored.
             The coding sequence (CDS) is the stretch of DNA that encodes your peptide. Once the primers are
             aligned, choose the first and last bases you want RoundLens to translate for each round.
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-3">
           <Textarea
-            value={invalidReference ?? referenceSeq}
+            translate="no"
+            value={invalidReference?.text ?? referenceSeq}
             onChange={(e) => {
               referenceRevision.current += 1;
               applyReference(e.target.value);
@@ -179,10 +182,10 @@ export function ConfigureStep() {
                     value={r.fwPrimer}
                     onChange={(e) =>
                       updateRound(r.id, {
-                        fwPrimer: sanitizeDna(e.target.value, LIMITS.PRIMER_MAX),
+                        fwPrimer: e.target.value.replace(/\s/g, "").toUpperCase(),
                       })
                     }
-                    maxLength={LIMITS.PRIMER_MAX}
+                    translate="no" spellCheck={false}
                     className="mt-1 font-mono text-xs"
                     placeholder="e.g. AAACTTTAAGAAGGAGATATACAT"
                   />
@@ -199,10 +202,10 @@ export function ConfigureStep() {
                     value={r.rvPrimer}
                     onChange={(e) =>
                       updateRound(r.id, {
-                        rvPrimer: sanitizeDna(e.target.value, LIMITS.PRIMER_MAX),
+                        rvPrimer: e.target.value.replace(/\s/g, "").toUpperCase(),
                       })
                     }
-                    maxLength={LIMITS.PRIMER_MAX}
+                    translate="no" spellCheck={false}
                     className="mt-1 font-mono text-xs"
                     placeholder="e.g. TTTCCACGCCGCCCCCCGTCCT"
                   />
@@ -439,21 +442,6 @@ export function RoundFilePicker({
       {warning && !error && <p className="mt-2 text-xs text-warning">{warning}</p>}
     </div>
   );
-}
-
-/** Lightweight check that runs every render — reads sessionStorage directly
- *  to avoid pulling the full DriveAuthProvider just to test "are we signed
- *  in". Mirrors DriveAuthProvider's internal cache key. */
-function isDriveSignedIn(): boolean {
-  if (typeof sessionStorage === "undefined") return false;
-  const raw = sessionStorage.getItem("cdna_drive_token");
-  if (!raw) return false;
-  try {
-    const parsed = JSON.parse(raw) as { token?: string; expiresAt?: number };
-    return !!parsed.token && (parsed.expiresAt ?? 0) > Date.now();
-  } catch {
-    return false;
-  }
 }
 
 function formatBytes(n: number): string {

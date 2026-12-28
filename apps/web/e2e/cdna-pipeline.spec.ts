@@ -2,13 +2,12 @@ import { expect, test } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
 import { resolve } from "node:path";
-import { countCheckpoint, expectDemoCounts } from "./downloads";
+import { countCheckpoint, loadParityFixture, expectParityCounts } from "./downloads";
 
 test("runs a 10k-read gzip multi-shard cDNA job end to end", async ({ page }) => {
   test.setTimeout(300_000);
   await page.goto("/");
-  await page.getByRole("button", { name: /Try with demo data/ }).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   await page.getByRole("button", { name: "Clear all" }).click();
 
   const fixture = await readFile(resolve(import.meta.dirname, "../../../packages/core/test/fixtures/sample_1k.fastq"), "utf8");
@@ -22,15 +21,15 @@ test("runs a 10k-read gzip multi-shard cDNA job end to end", async ({ page }) =>
     { name: "shard-a.fastq.gz", mimeType: "application/gzip", buffer: shardA },
     { name: "shard-b.fastq.gz", mimeType: "application/gzip", buffer: shardB },
   ]);
-  await expect(page.getByText("shard-a.fastq.gz")).toBeVisible();
-  await expect(page.getByText("shard-b.fastq.gz")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove shard-a.fastq.gz" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Remove shard-b.fastq.gz" })).toBeVisible();
 
   await page.getByRole("button", { name: /^Continue$/ }).click();
   await expect(page.getByRole("button", { name: /Continue to Analyze/ })).toBeEnabled();
   await page.getByRole("button", { name: /Continue to Analyze/ }).click();
   await page.getByRole("button", { name: /^Count peptides$/ }).click();
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible({ timeout: 240_000 });
-  await expectDemoCounts(page, 10);
+  await expectParityCounts(page, 10);
   await page.getByRole("button", { name: "Run again" }).click();
   await expect(page.getByRole("heading", { name: "Run pipeline" })).toBeVisible();
   await expect(page.getByText("shard-a.fastq.gz")).toBeVisible();
@@ -40,8 +39,7 @@ test("runs a 10k-read gzip multi-shard cDNA job end to end", async ({ page }) =>
 test("can cancel a cDNA worker and run again with the same gzip shards", async ({ page }) => {
   test.setTimeout(300_000);
   await page.goto("/");
-  await page.getByRole("button", { name: /Try with demo data/ }).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   await page.getByRole("button", { name: "Clear all" }).click();
 
   const fixture = await readFile(resolve(import.meta.dirname, "../../../packages/core/test/fixtures/sample_1k.fastq"), "utf8");
@@ -74,13 +72,12 @@ test("can cancel a cDNA worker and run again with the same gzip shards", async (
   await expect(page.getByText("Counting cancelled.")).toBeVisible();
   await page.getByRole("button", { name: "Count peptides" }).click();
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible({ timeout: 240_000 });
-  await expectDemoCounts(page, 10);
+  await expectParityCounts(page, 10);
 });
 
 test("a valid multiplexed file with no assigned reads preserves the results of the other files", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: /Try with demo data/ }).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   await page.locator('input[type="file"][multiple]').setInputFiles({
     name: "unassigned.fastq",
     mimeType: "text/plain",
@@ -91,7 +88,7 @@ test("a valid multiplexed file with no assigned reads preserves the results of t
   await page.getByRole("button", { name: "Continue to Analyze", exact: true }).click();
   await page.getByRole("button", { name: "Count peptides", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible();
-  await expectDemoCounts(page);
+  await expectParityCounts(page);
   const stats = (await countCheckpoint(page)).stats.qc;
   expect(stats.global_unassigned).toBe(93);
   expect(stats.unassigned_breakdown.low_quality).toBe(43);

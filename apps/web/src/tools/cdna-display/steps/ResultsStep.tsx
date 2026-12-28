@@ -3,6 +3,7 @@ import { Download, FilePlus2, RotateCcw } from "lucide-react";
 import { useRunStore } from "@/state/useRunStore";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { CountPanel } from "../viz/CountPanel";
 import { clearSavedCounts } from "./CountRecovery";
 import { downloadBlob, sanitizeFilename } from "@/adapters/BrowserExporter";
 
@@ -38,7 +39,7 @@ export function ResultsStep() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-5">
+    <div className="mx-auto max-w-4xl space-y-5">
       <Card>
         <CardHeader>
           <CardTitle>Downloads</CardTitle>
@@ -58,6 +59,7 @@ export function ResultsStep() {
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         </CardContent>
       </Card>
+      <CountPanel key={result.folder} outcome={outcome} file={result.file} />
       <div className="flex justify-end gap-2">
         <Button variant="outline" disabled={clearing} onClick={prepareRerun}>
           <RotateCcw className="mr-1.5 h-4 w-4" /> Run again

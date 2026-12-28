@@ -33,12 +33,12 @@ test("NGS checks round names on Inputs and rechecks the design after a reference
 
   const cdsStarts = page.getByRole("spinbutton", { name: "Coding sequence start", exact: true });
   await reference.fill(originalReference + "A");
-  await expect(cdsStarts).toHaveCount(2);
+  await expect(cdsStarts).toHaveCount(4);
   await expect(analyze).toBeEnabled();
   await reference.press("ControlOrMeta+a");
   await reference.press("ControlOrMeta+v");
   await expect(reference).toHaveValue(originalReference);
-  await expect(cdsStarts).toHaveCount(2);
+  await expect(cdsStarts).toHaveCount(4);
   await analyze.click();
   await expect(steps.getByRole("button", { name: /Results/ })).toBeDisabled();
   await page.getByRole("button", { name: "Count peptides" }).click();

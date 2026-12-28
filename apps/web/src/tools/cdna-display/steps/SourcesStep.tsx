@@ -55,15 +55,15 @@ export function SourcesStep() {
   // Controlled Tabs: needs to be controlled (not `defaultValue`) so we can
   // auto-switch to "drive" after an OAuth return — otherwise DriveTabContent
   // doesn't mount and the pending picker action sits idle.
-  const [activeSourceTab, setActiveSourceTab] = useState<"local" | "drive">(() => {
-    if (typeof sessionStorage !== "undefined") {
-      // If we came back from OAuth with a pending picker action, surface
-      // the Drive tab immediately so the resume logic runs on first paint.
-      const pending = sessionStorage.getItem("cdna_drive_pending_action");
-      if (pending === "open_picker") return "drive";
+  const [activeSourceTab, setActiveSourceTab] = useState<"local" | "drive">(() =>
+    DriveAuthProvider.pendingAction() === "open_picker" ? "drive" : "local"
+  );
+  useEffect(() => {
+    if (DriveAuthProvider.pendingAction() === "return_per_round") {
+      DriveAuthProvider.consumePendingAction();
+      setPipelineMode("per-round");
     }
-    return "local";
-  });
+  }, [setPipelineMode]);
   const inputRef = useRef<HTMLInputElement>(null);
   const configInputRef = useRef<HTMLInputElement>(null);
   const [dragActive, setDragActive] = useState(false);
@@ -132,6 +132,8 @@ export function SourcesStep() {
       setDriveFiles([]);
       setLocalFiles([file]);
       useRunStore.setState({ expectedFileNames: [], pendingSourceChecks: [] });
+      setFileWarnings([]);
+      setConfigMessage(null);
       setProjectName("test_ngs_demo");
       setReferenceSeq(DEMO_REFERENCE);
       const nextRounds = DEMO_ROUNDS.map((r, i) => ({
@@ -246,8 +248,7 @@ export function SourcesStep() {
           {demoActive && (
             <p className="mt-1.5 flex items-center gap-1.5 text-xs text-primary">
               <Sparkles className="h-3 w-3" />
-              Demo data loaded. Step through Design → Analyze to see
-              a complete walkthrough. Highlight fades in 8s.
+              Demo data loaded. These four synthetic rounds include repeated peptides and reads that fail quality control.
             </p>
           )}
         </CardContent>
@@ -293,7 +294,7 @@ export function SourcesStep() {
               <div className="flex items-center justify-between gap-3"><div className="flex items-center gap-2"><Badge variant="outline" translate="no">{`#${index}`}</Badge><Input aria-label={`Round ${index} name`} className="h-8 w-44 font-mono text-xs" value={round.name} onChange={(event) => updateRound(round.id, { name: event.target.value })} /></div><Button aria-label={`Remove round ${index}`} size="sm" variant="ghost" disabled={index === 0 || rounds.length <= 2} onClick={() => removeRound(round.id)}><Trash2 className="h-3.5 w-3.5" /></Button></div>
               <RoundFilePicker roundId={round.id} sources={round.sources} onChange={(sources) => updateRound(round.id, { sources })} />
             </div>)}
-            <div className="rounded-md border bg-muted/30 p-3"><p className="mb-2 text-xs text-muted-foreground">Google Drive is optional. Sign in once before using a round's Drive picker.</p><DriveTabContent setDriveFiles={() => undefined} driveFileCount={0} signInOnly /></div>
+            <div className="rounded-md border bg-muted/30 p-3"><p className="mb-2 text-xs text-muted-foreground">Google Drive is optional. Sign in before selecting files because sign-in reloads the page.</p><DriveTabContent setDriveFiles={() => undefined} driveFileCount={0} signInOnly /></div>
           </CardContent>
         </Card>
       )}
@@ -514,8 +515,10 @@ function DriveTabContent({
           <li>
             Create an <span className="font-medium">OAuth 2.0 Client ID</span> (type:{" "}
             <em>Web application</em>) and add{" "}
-            <span className="font-mono">http://localhost:5173</span> to its{" "}
-            <em>Authorized JavaScript origins</em>.
+            <span className="font-mono" translate="no">{window.location.origin}</span> to its{" "}
+            <em>Authorized JavaScript origins</em>. Add{" "}
+            <span className="font-mono" translate="no">{window.location.origin + window.location.pathname}</span> to its{" "}
+            <em>Authorized redirect URIs</em>.
           </li>
           <li>
             Create a <span className="font-medium">Browser API key</span>, restricted to
@@ -539,7 +542,6 @@ VITE_GOOGLE_API_KEY=…`}
     setBusy(true);
     setError(null);
     try {
-      (window as unknown as { __drive_token?: string }).__drive_token = token;
       console.log("[drive] opening Picker …");
       // Project number = numeric prefix of the OAuth client ID (everything
       // up to the first '-'). The Picker needs it to register the per-file
@@ -551,7 +553,6 @@ VITE_GOOGLE_API_KEY=…`}
         appId: projectNumber,
       });
       if (!current()) return;
-      console.log(`[drive] Picker closed; picked ${picked.length} file(s)`, picked);
       if (picked.length > 0) {
         const accepted = picked
           .map((file) => ({
@@ -610,8 +611,7 @@ VITE_GOOGLE_API_KEY=…`}
   // After the OAuth redirect returns, our DriveAuthProvider constructor has
   // already parsed the access token from the URL fragment. If we'd queued
   // "open_picker" before the redirect, resume that action now. In
-  // signInOnly mode we never set the pending action, so this loop is a
-  // no-op for the per-round path — auth state is what matters there.
+  // signInOnly mode users select files in the round cards.
   useEffect(() => {
     const auth = authRef.current;
     if (!auth || !API_KEY || signInOnly) return;
@@ -632,7 +632,7 @@ VITE_GOOGLE_API_KEY=…`}
     <div className={signInOnly ? "flex flex-col gap-3" : "mt-4 flex flex-col gap-3"}>
       {!signInOnly && (
         <p className="text-sm text-muted-foreground">
-          Stream files directly from your Google Drive. Files never leave your browser.
+          Stream files from Google Drive. Sign in before selecting local files because sign-in reloads the page.
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
@@ -642,7 +642,7 @@ VITE_GOOGLE_API_KEY=…`}
               const auth = authRef.current;
               if (!auth) return;
               if (auth.isSignedIn()) return; // already signed in
-              DriveAuthProvider.setPendingAction(null);
+              DriveAuthProvider.setPendingAction("return_per_round");
               setBusy(true);
               void auth.getToken(); // navigates away
             }}

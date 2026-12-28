@@ -64,11 +64,15 @@ export function sanitizeDna(input: string, maxLength = input.length): string {
 
 export const SINGLE_REFERENCE_ERROR = "Enter one reference sequence. A FASTA input must contain a single record.";
 
-/** A reference is one sequence, with an optional leading FASTA description.
- * Returning null keeps a second record from silently extending the amplicon. */
-export function parseReferenceInput(text: string): string | null {
+/** Preserve invalid drafts in the editor. Deleting an unsupported character
+ * would silently shift every downstream coordinate. */
+export function parseReferenceInput(text: string): { sequence: string; error: string | null } {
   const bases = text.trimStart().replace(/^>[^\r\n]*/, "");
-  return bases.includes(">") ? null : sanitizeDna(bases);
+  if (bases.includes(">")) return { sequence: "", error: SINGLE_REFERENCE_ERROR };
+  if (/[^ACGTNacgtn\s]/.test(bases)) {
+    return { sequence: "", error: "Reference contains unsupported characters. Use only A, C, G, T, N and whitespace." };
+  }
+  return { sequence: bases.replace(/\s/g, "").toUpperCase(), error: null };
 }
 
 export function validatePrimer(

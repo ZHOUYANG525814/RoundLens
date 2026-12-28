@@ -58,15 +58,15 @@ test("NGS paste and FASTA import accept one record and invalidate a rejected ref
   const reference = page.getByPlaceholder(/Paste sequence here/);
   const analyze = page.getByRole("button", { name: "Continue to Analyze" });
   const sequence = await reference.inputValue();
-  await expect(page.getByText("Full read-through", { exact: true })).toHaveCount(2);
+  await expect(page.getByText("Full read-through", { exact: true })).toHaveCount(4);
   await pasteText(page, reference, "A".repeat(sequence.length));
-  await expect(page.getByText("Forward primer not found", { exact: true })).toHaveCount(2);
+  await expect(page.getByText("Forward primer not found", { exact: true })).toHaveCount(4);
   await expect(analyze).toBeDisabled();
 
   const record = `>reference-template\r\n${sequence.slice(0, 60).toLowerCase()}\r\n${sequence.slice(60)}\r\n`;
   await pasteText(page, reference, record);
   await expect(reference).toHaveValue(sequence);
-  await expect(page.getByText("Full read-through", { exact: true })).toHaveCount(2);
+  await expect(page.getByText("Full read-through", { exact: true })).toHaveCount(4);
   await expect(analyze).toBeEnabled();
 
   await pasteText(page, reference, record + ">second\nACGT");

@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { gunzipSync } from "node:zlib";
-import { collectFiveDownloads, expectDemoCounts } from "./downloads";
+import { collectFiveDownloads, collectCounts } from "./downloads";
 
 // Translators may detach a text node and insert translated markup in its place.
 // Reproduce that DOM change offline, including a few strings observed in real
@@ -63,7 +63,7 @@ test("NGS retains translated controls and original results when inputs and analy
   await expect(page.getByRole("heading", { name: "Downloads" })).toBeVisible();
   await translateVisiblePage(page);
   await expect(page.getByText("test_ngs_demo_Counts.csv", {exact: true})).toBeVisible();
-  await expectDemoCounts(page);
+  expect((await collectCounts(page)).bytes.toString().split("\n")[0]).toBe("Peptide_Seq,Count_Round_0,Count_Round_1,Count_Round_2,Count_Round_3");
   expect(errors).toEqual([]);
 });
 

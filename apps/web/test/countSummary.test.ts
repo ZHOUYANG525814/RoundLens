@@ -113,3 +113,26 @@ describe("streaming file destination", () => {
     }
   });
 });
+
+describe("t6 visual summary", () => {
+  it("reduces compact counts without retaining sequences, even across byte boundaries", async () => {
+    const { summarizeCounts } = await import("../src/tools/cdna-display/viz/countStream");
+    const bytes = new TextEncoder().encode("Peptide_Seq,Count_A,Count_B\nAA,0,1\nCX*,11,1\n");
+    const source = { stream: () => new ReadableStream({
+      start(c) { for (const byte of bytes) c.enqueue(Uint8Array.of(byte)); c.close(); },
+    }) } as Blob;
+    const result = await summarizeCounts(source, ["A", "B"], 2, [11, 2]);
+    expect(result.top).toEqual([]);
+    expect(result.columns[0]).toMatchObject({ unique: 1, total: 11, singletons: 0 });
+    expect(result.columns[1]).toMatchObject({ unique: 2, total: 2, singletons: 2 });
+    expect(result.columns[0]!.hist[result.labels.indexOf("11–20")]).toBe(1);
+  });
+
+  it("rejects partial files, wrong column order and conflicting counts", async () => {
+    const { summarizeCounts } = await import("../src/tools/cdna-display/viz/countStream");
+    const csv = "Peptide_Seq,Count_A,Count_B\nAA,3,0\n";
+    for (const data of [csv.slice(0, -1), csv.replace("Count_A", "Count_C"), csv.replace("3,0", "4,0"), csv + "XX,0,0\n"]) {
+      await expect(summarizeCounts(new Blob([data]), ["A", "B"], 1, [3, 0])).rejects.toThrow();
+    }
+  });
+});

@@ -1,7 +1,7 @@
 import { test, expect, type Page, type Locator } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import { gzipSync } from "node:zlib";
-import { collectCounts, countCheckpoint, expectDemoCounts } from "./downloads";
+import { collectCounts, countCheckpoint, loadParityFixture, expectParityCounts } from "./downloads";
 import { resolve } from "node:path";
 
 async function save(page: Page, button: Locator) {
@@ -10,25 +10,24 @@ async function save(page: Page, button: Locator) {
   if (!file) throw new Error("Download did not complete");
   return { name: download.suggestedFilename(), bytes: await readFile(file) };
 }
-test("plain and gzip inputs download identical t6 CSVs without analysis or charts", async ({ page }) => {
+test("plain and gzip inputs download identical t6 CSVs with unchanged integer counts", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", e => errors.push(e.message));
   const raw = await readFile(resolve(import.meta.dirname, "../../../packages/core/test/fixtures/sample_1k.fastq"));
   let first: Buffer | undefined;
   for (const compressed of [false, true]) {
     await page.goto("/");
-    await page.getByRole("button", { name: /Try with demo data/ }).click();
-    await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+    await loadParityFixture(page);
     await page.getByRole("button", { name: "Clear all" }).click();
     const name = compressed ? "sample.fastq.gz" : "sample.fastq";
     await page.locator('input[type="file"][multiple]').setInputFiles({
       name, mimeType: compressed ? "application/gzip" : "text/plain", buffer: compressed ? gzipSync(raw) : raw,
     });
-    await expect(page.getByText(name, {exact:true})).toBeVisible();
+    await expect(page.getByRole("button", { name: "Remove " + name, exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await page.getByRole("button", { name: /Continue to Analyze/ }).click();
     await page.getByRole("button", { name: "Count peptides", exact: true }).click();
-    const bytes = await expectDemoCounts(page);
+    const bytes = await expectParityCounts(page);
     const state = await countCheckpoint(page, name);
     expect(state.size).toBe(bytes.length);
     if (first) expect(bytes.equals(first)).toBe(true);
@@ -76,13 +75,12 @@ test("separate files by round preserve round order and every column total", asyn
 
 test("there is no analysis switch and clearing a saved CSV returns to counting", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", {name:/Try with demo data/}).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   await page.getByRole("button", {name:"Continue", exact:true}).click();
   await page.getByRole("button", {name:/Continue to Analyze/}).click();
   await expect(page.getByText(/Counts only|enrichment|pseudocount|multiple testing/i)).toHaveCount(0);
   await page.getByRole("button", {name:"Count peptides", exact:true}).click();
-  const first = await expectDemoCounts(page);
+  const first = await expectParityCounts(page);
   expect((await collectCounts(page)).bytes.equals(first)).toBe(true);
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", {name:"Clear saved counts"}).click();
@@ -93,8 +91,7 @@ test("there is no analysis switch and clearing a saved CSV returns to counting",
 
 test("t6 merges gzip shards and recovers a verified CSV without the original FASTQ", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: /Try with demo data/ }).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   const raw = await readFile(resolve(import.meta.dirname, "../../../packages/core/test/fixtures/sample_1k.fastq"));
   await page.locator('input[type="file"][multiple]').setInputFiles({
     name: "second.fastq.gz", mimeType: "application/gzip", buffer: gzipSync(raw),
@@ -102,7 +99,7 @@ test("t6 merges gzip shards and recovers a verified CSV without the original FAS
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: /Continue to Analyze/ }).click();
   await page.getByRole("button", { name: "Count peptides", exact: true }).click();
-  const actual = await expectDemoCounts(page, 2);
+  const actual = await expectParityCounts(page, 2);
   await page.reload();
   await page.getByRole("button", { name: "Resume and verify" }).click();
   const restored = await save(page, page.getByRole("button", { name: "Download recovered counts" }));
@@ -127,8 +124,7 @@ test("t6 resumes an interrupted batch and refuses altered checkpoint bytes", asy
     ` + await response.text() });
   }, { times: 1 });
   await page.goto("/");
-  await page.getByRole("button", { name: /Try with demo data/ }).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: /Continue to Analyze/ }).click();
   await page.getByRole("button", { name: "Count peptides", exact: true }).click();
@@ -199,8 +195,7 @@ test("t6 fails closed on exhausted local space and never falls back to analysis"
       "navigator.storage.estimate = async () => ({ quota: 100, usage: 99 });\n" + await response.text() });
   }, { times: 1 });
   await page.goto("/");
-  await page.getByRole("button", { name: /Try with demo data/ }).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: /Continue to Analyze/ }).click();
   await page.getByRole("button", { name: "Count peptides", exact: true }).click();
@@ -214,10 +209,109 @@ test("t6 fails closed on exhausted local space and never falls back to analysis"
   await expect(page.getByRole("button", { name: /^(Download|Run analysis)/ })).toHaveCount(0);
   await expect(page.getByRole("navigation", {name:"Pipeline progress"}).getByRole("button", {name:/Results/})).toBeDisabled();
   await page.reload();
-  await page.getByRole("button", { name: /Try with demo data/ }).click();
-  await expect(page.getByText(/Demo data loaded/)).toBeVisible();
+  await loadParityFixture(page);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await page.getByRole("button", { name: /Continue to Analyze/ }).click();
   await page.getByRole("button", { name: "Count peptides", exact: true }).click();
-  await expectDemoCounts(page);
+  await expectParityCounts(page);
+});
+
+async function runTeachingDemo(page: Page) {
+  await page.goto("/");
+  for (const name of ["Try with demo data", "Continue", "Continue to Analyze", "Count peptides"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+  }
+  await expect(page.getByTestId("count-funnel")).toBeVisible();
+}
+
+test("four-round demo shows a numeric table and two exportable charts with counts matching the CSV and QC", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await runTeachingDemo(page);
+  const { bytes } = await collectCounts(page);
+  const rows = bytes.toString().trimEnd().split("\n").slice(1).map(row => row.split(",").slice(1).map(Number));
+  const state = await countCheckpoint(page);
+  expect(state.check).toEqual([874, 894, 892, 936]);
+  expect(rows).toHaveLength(491);
+  const panel = page.getByRole("region", { name: "Visual summary" });
+  await expect(panel.getByRole("heading")).toHaveText(["Descriptive statistics", "Quality control flow", "Count distribution"]);
+  const overview = page.getByTestId("count-overview");
+  await expect(overview.locator("svg")).toHaveCount(0);
+  await expect(overview.locator("dd")).toHaveText(["4,066", "200", "3,596", "88.44%"]);
+  const flow = page.getByTestId("count-funnel");
+  await expect(flow).toContainText("Total reads · 4,066");
+  await expect(flow).toContainText("Unassigned · 200");
+  await expect(flow).toContainText("Low read quality · 120");
+  await expect(flow).toContainText("No forward anchor · 80");
+  await expect(flow).not.toContainText("Barcode mismatch");
+  const distribution = page.getByTestId("count-distribution");
+  for (let i = 0; i < 4; i++) {
+    const round = "Round_" + i;
+    const col = rows.map(r => r[i]!).filter(n => n > 0);
+    const total = col.reduce((sum, n) => sum + n, 0);
+    expect(total).toBe(state.check[i]);
+    const stats = overview.locator("tbody tr").nth(i);
+    const assigned = [946, 963, 958, 999][i]!;
+    const singletons = col.filter(n => n === 1).length;
+    const share = Number((singletons * 100 / col.length).toFixed(2)) + "%";
+    await expect(stats.locator("th,td")).toHaveText([
+      round, String(assigned), String(assigned - total), String(total), Number((total * 100 / assigned).toFixed(2)) + "%",
+    ]);
+    for (const label of [`Passed · ${total}`, `Truncated read · ${30 - i*4}`, `Low coding-region quality · ${24 - i*2}`, `Stop codon · ${18 + i*3}`]) {
+      await expect(flow.locator("svg text")).toContainText([round + " · " + label]);
+    }
+    await distribution.getByLabel("Distribution round").selectOption(String(i));
+    await expect(distribution.locator("svg > g").first().locator("text")).toHaveText(["1", String(singletons), share]);
+    const bins = await distribution.locator("svg > g").evaluateAll(groups =>
+      groups.map(g => Number(g.querySelectorAll("text")[1]!.textContent)));
+    expect(bins.reduce((sum, n) => sum + n, 0)).toBe(col.length);
+  }
+  for (const id of ["count-funnel", "count-distribution"]) {
+    const card = page.getByTestId(id);
+    const svg = await save(page, card.getByRole("button", { name: "SVG", exact: true }));
+    expect(svg.bytes.toString()).toContain("Round_3");
+    const png = await save(page, card.getByRole("button", { name: "PNG", exact: true }));
+    expect(png.bytes.subarray(1, 4).toString()).toBe("PNG");
+    expect(png.bytes.readUInt32BE(16)).toBeGreaterThan(900);
+  }
+  expect(errors).toEqual([]);
+});
+
+test("summary failure leaves flow and download usable and supports retry", async ({ page }) => {
+  await page.route(/countSummary\.worker[.-]/, route => route.fulfill({
+    contentType: "application/javascript", body: 'self.onmessage = () => self.postMessage({ error: "Summary interrupted" })',
+  }), { times: 1 });
+  await runTeachingDemo(page);
+  await expect(page.getByRole("alert")).toContainText("Summary interrupted");
+  await expect(page.getByTestId("count-funnel")).toContainText("Total reads · 4,066");
+  const before = await collectCounts(page);
+  await page.getByRole("button", { name: "Retry distribution" }).click();
+  await expect(page.getByTestId("count-distribution")).toBeVisible();
+  expect((await collectCounts(page)).bytes.equals(before.bytes)).toBe(true);
+});
+
+test("large CSVs defer the summary, allow cancellation and keep the flow visible", async ({ page }) => {
+  // Simulate only the UI's size gate. The real worker still receives and
+  // verifies the original demo file via structured clone.
+  await page.addInitScript(() => {
+    const size = Object.getOwnPropertyDescriptor(Blob.prototype, "size")!.get!;
+    Object.defineProperty(File.prototype, "size", {
+      get() { return this.name === "counts.csv" ? 17 * 1024 * 1024 : size.call(this); },
+    });
+  });
+  await page.route(/countSummary\.worker[.-]/, route => route.fulfill({
+    contentType: "application/javascript", body: "self.onmessage = () => {}",
+  }), { times: 1 });
+  await runTeachingDemo(page);
+  const start = page.getByRole("button", { name: "Generate distribution" });
+  await expect(start).toBeVisible();
+  await expect(page.getByTestId("count-overview")).toBeVisible();
+  await expect(page.getByTestId("count-distribution")).toHaveCount(0);
+  const held = page.waitForResponse(/countSummary\.worker[.-]/);
+  await start.click();
+  await held;
+  await page.getByRole("button", { name: "Cancel distribution" }).click();
+  await expect(page.getByTestId("count-funnel")).toContainText("Total reads · 4,066");
+  await start.click();
+  await expect(page.getByTestId("count-distribution")).toBeVisible();
 });

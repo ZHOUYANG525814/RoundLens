@@ -1,176 +1,100 @@
-// Sankey diagram of the read-filtering funnel:
-//   Total reads → {malformed_fastq | low_quality | no_anchor | ambiguous | barcode_mismatch | per-round assigned}
-//   per-round assigned → {discard_truncated | discard_stop_codon | passed_qc}
-//
-// Read this as "which buckets are bleeding reads": wide bands going to discards
-// mean tightening primers or QC thresholds would help; wide bands to passed_qc
-// mean the library + chemistry are good.
-//
-// Note: discard_length_indel is intentionally omitted — when the CDS window is
-// frozen by absolute offsets from the Fw anchor end, the engine cannot detect
-// length indels independently, so the bucket is always zero and would clutter
-// the diagram.
-
 import { useMemo } from "react";
-import { Sankey, Tooltip, ResponsiveContainer } from "recharts";
+import { Sankey, ResponsiveContainer, type SankeyLinkProps, type SankeyNodeProps } from "recharts";
 import type { PipelineOutcome } from "@/worker/types";
 import { ChartPanel } from "./ChartPanel";
 
-interface SankeyNode {
-  name: string;
-}
-interface SankeyLink {
-  source: number;
-  target: number;
-  value: number;
+const colors = {
+  total: "#17384d", round: "#30689d", pass: "#087970", discard: "#b45c0b", unassigned: "#ab4050",
+};
+type Kind = keyof typeof colors;
+type Node = { name: string; kind: Kind; group?: string; count: number };
+type FunnelInput = Pick<PipelineOutcome, "roundNames" | "statsByRound" | "globalUnassigned" | "unassignedBreakdown">;
+
+// Keep all leaves at the same depth. Recharts also lays out disconnected
+// nodes, so omit zero-count nodes as well as their links.
+export function buildSankeyData(outcome: FunnelInput) {
+  const { roundNames, statsByRound, globalUnassigned, unassignedBreakdown: u } = outcome;
+  const total = globalUnassigned + roundNames.reduce((n, name) => n + statsByRound[name]!.total_assigned, 0);
+  const nodes: Node[] = [{ name: "Total reads", kind: "total", count: total }];
+  const links: { source: number; target: number; value: number }[] = [];
+  function add(source: number, node: Node) {
+    const target = nodes.push(node) - 1;
+    links.push({ source, target, value: node.count });
+    return target;
+  }
+  function group(name: string, assigned: number, kind: "round" | "unassigned", reasons: [string, number][]) {
+    if (reasons.reduce((sum, [, n]) => sum + n, 0) !== assigned) return false;
+    if (!assigned) return true;
+    const source = add(0, { name, count: assigned, kind });
+    for (const [reason, count] of reasons) {
+      if (!count) continue;
+      add(source, {
+        name: reason, count, group: name,
+        kind: kind === "unassigned" ? kind : reason === "Passed" ? "pass" : "discard",
+      });
+    }
+    return true;
+  }
+  if (!group("Unassigned", globalUnassigned, "unassigned", [
+    ["Malformed FASTQ", u.malformed_fastq ?? 0], ["Low read quality", u.low_quality],
+    ["No forward anchor", u.no_anchor], ["Ambiguous primer", u.ambiguous],
+    ["Barcode mismatch", u.barcode_mismatch],
+  ])) return null;
+  for (const name of roundNames) {
+    const s = statsByRound[name]!;
+    if (!group(name, s.total_assigned, "round", [
+      ["Truncated read", s.discard_truncated], ["Length mismatch", s.discard_length_indel],
+      ["Low coding-region quality", s.discard_low_quality_cds ?? 0],
+      ["Stop codon", s.discard_stop_codon], ["Passed", s.passed_qc],
+    ])) return null;
+  }
+  return { nodes, links };
 }
 
-// Color tokens (HSL strings) — keep in sync with tailwind / shadcn palette.
-const COLOR_TOTAL = "hsl(var(--primary))";
-const COLOR_ROUND = "hsl(var(--primary))";
-const COLOR_PASSED = "hsl(var(--success))";
-const COLOR_DISCARD = "hsl(var(--warning))";
-const COLOR_UNASSIGNED = "hsl(var(--destructive))";
-
-function classifyNode(name: string): string {
-  if (name === "Total reads") return COLOR_TOTAL;
-  if (name.startsWith("Round_")) return COLOR_ROUND;
-  if (name.startsWith("Passed QC ")) return COLOR_PASSED;
-  if (name.startsWith("Truncated ") || name.startsWith("Stop ") || name.startsWith("Low-Q CDS "))
-    return COLOR_DISCARD;
-  return COLOR_UNASSIGNED;
-}
-
-// Custom rectangle: rounded corners + palette-aware fill. Recharts default
-// rectangles are flat and grey; this is the single biggest aesthetic win.
-function SankeyNodeRect(props: {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  index: number;
-  payload: SankeyNode & { value: number };
-  containerWidth: number;
-}) {
-  const { x, y, width, height, payload, containerWidth } = props;
-  const isOnLeftHalf = x < containerWidth / 2;
+function NodeRect({ x, y, height, width, payload }: SankeyNodeProps) {
+  const { name, group, count, kind } = payload as unknown as Node;
+  const label = group && kind !== "unassigned" ? group + " · " + name : name;
   return (
     <g>
-      <rect
-        x={x}
-        y={y}
-        width={width}
-        height={height}
-        fill={classifyNode(payload.name)}
-        fillOpacity={0.85}
-        rx={2}
-      />
-      <text
-        textAnchor={isOnLeftHalf ? "start" : "end"}
-        x={isOnLeftHalf ? x + width + 6 : x - 6}
-        y={y + height / 2}
-        dy="0.355em"
-        fontSize={11}
-        fill="hsl(var(--foreground))"
-        style={{ fontVariantNumeric: "tabular-nums" }}
-      >
-        {payload.name}
-        <tspan fill="hsl(var(--muted-foreground))"> · {payload.value.toLocaleString()}</tspan>
+      <rect x={x} y={y} width={width} height={height} fill={colors[kind]} rx={2} />
+      <text x={group ? x + width + 8 : x - 8} y={y + height / 2} dy="0.35em"
+        textAnchor={group ? "start" : "end"} fontSize={12} fill={colors[kind]}
+        fontWeight={kind === "pass" || !group ? 600 : 400}>
+        {label}<tspan fontWeight={600}>{` · ${count.toLocaleString("en-US")}`}</tspan>
       </text>
     </g>
   );
 }
 
-interface SankeyData {
-  nodes: SankeyNode[];
-  links: SankeyLink[];
-}
-
-/** Build the {nodes, links} structure consumed by Recharts' Sankey from the
- *  pipeline outcome. Zero-valued links are dropped — Sankey renders them as
- *  artifacts otherwise. */
-function buildSankeyData(outcome: PipelineOutcome): SankeyData {
-  const nodes: SankeyNode[] = [];
-  const links: SankeyLink[] = [];
-  const addNode = (name: string): number => {
-    nodes.push({ name });
-    return nodes.length - 1;
-  };
-  const addLink = (source: number, target: number, value: number) => {
-    if (value > 0) links.push({ source, target, value });
-  };
-
-  const total = addNode("Total reads");
-
-  // Left fan-out — unassigned buckets that capture reads before any round.
-  const u = outcome.unassignedBreakdown;
-  const nMalformed = addNode("Malformed FASTQ");
-  const nLowQ = addNode("Low Q-score");
-  const nNoAnchor = addNode("No Fw anchor");
-  const nAmbig = addNode("Ambiguous primer");
-  const nBcMis = addNode("Barcode mismatch");
-  addLink(total, nMalformed, u.malformed_fastq ?? 0);
-  addLink(total, nLowQ, u.low_quality);
-  addLink(total, nNoAnchor, u.no_anchor);
-  addLink(total, nAmbig, u.ambiguous);
-  addLink(total, nBcMis, u.barcode_mismatch);
-
-  // Per-round funnel.
-  for (const roundName of outcome.roundNames) {
-    const s = outcome.statsByRound[roundName];
-    if (!s) continue;
-    const rNode = addNode(roundName);
-    addLink(total, rNode, s.total_assigned);
-
-    addLink(rNode, addNode(`Truncated · ${roundName}`), s.discard_truncated);
-    addLink(rNode, addNode(`Low-Q CDS · ${roundName}`), s.discard_low_quality_cds ?? 0);
-    addLink(rNode, addNode(`Stop · ${roundName}`), s.discard_stop_codon);
-    addLink(rNode, addNode(`Passed QC · ${roundName}`), s.passed_qc);
-  }
-
-  return { nodes, links };
+function Band(p: SankeyLinkProps) {
+  const { sourceX, sourceY, targetX, targetY, sourceControlX, targetControlX, linkWidth, payload } = p;
+  const target = payload.target as unknown as Node;
+  return (
+    <path d={`M${sourceX},${sourceY} C${sourceControlX},${sourceY} ${targetControlX},${targetY} ${targetX},${targetY}`}
+      fill="none" stroke={colors[target.kind]} strokeWidth={linkWidth} strokeOpacity={target.kind === "discard" ? 0.64 : 0.28}>
+      <title>{`${payload.source.name} → ${target.name} · ${target.count.toLocaleString("en-US")}`}</title>
+    </path>
+  );
 }
 
 export function FilterFunnelSankey({ outcome }: { outcome: PipelineOutcome }) {
   const data = useMemo(() => buildSankeyData(outcome), [outcome]);
-
-  // Sparse-data guard: if NO reads were processed (empty FASTQ), Recharts'
-  // Sankey draws a degenerate diagram. Show a friendly placeholder instead.
-  const totalLinks = data.links.reduce((acc, l) => acc + l.value, 0);
-  if (totalLinks === 0) {
-    return (
-      <div className="rounded-md border border-dashed bg-muted/30 p-8 text-center text-sm text-muted-foreground">
-        No reads to chart — pipeline returned an empty dataset.
-      </div>
-    );
-  }
-
-  // Height scales with the number of nodes so labels don't collide on big runs.
-  const height = Math.max(280, data.nodes.length * 18);
-
+  if (!data) return <p role="alert">Read totals do not match the filter counts. Flow hidden.</p>;
+  if (!data.links.length) return <p>No reads to chart.</p>;
+  const leaves = data.nodes.filter(n => n.group);
+  const labelWidth = Math.max(...outcome.roundNames.map(n => n.length), 10) * 9;
+  const digits = data.nodes[0]!.count.toLocaleString("en-US").length * 8;
+  const margin = { left: 94 + digits, right: 175 + labelWidth + digits, top: 14, bottom: 14 };
   return (
-    <ChartPanel filename="filter_funnel_sankey" className="w-full" >
-      <div style={{ height }}>
-        <ResponsiveContainer width="100%" height="100%">
-          <Sankey
-            data={data}
-            nodePadding={14}
-            nodeWidth={12}
-            margin={{ left: 110, right: 130, top: 8, bottom: 8 }}
-            link={{ stroke: "hsl(var(--muted-foreground))", strokeOpacity: 0.15 }}
-            node={SankeyNodeRect as never}
-          >
-            <Tooltip
-              formatter={(value) => Number(value).toLocaleString()}
-              contentStyle={{
-                background: "hsl(var(--background))",
-                border: "1px solid hsl(var(--border))",
-                borderRadius: 6,
-                fontSize: 12,
-              }}
-            />
-          </Sankey>
-        </ResponsiveContainer>
+    <ChartPanel filename="filter_funnel_sankey" className="pb-8">
+      <div className="overflow-x-auto" translate="no">
+        <div role="img" aria-label="Read counts by round and quality control outcome"
+          style={{ height: 210 + leaves.length * 19, minWidth: margin.left + margin.right + labelWidth + digits + 240 }}>
+          <ResponsiveContainer width="100%" height="100%">
+            <Sankey data={data} nodePadding={20} nodeWidth={10} sort={false}
+              margin={margin} node={NodeRect} link={Band} />
+          </ResponsiveContainer>
+        </div>
       </div>
     </ChartPanel>
   );

@@ -26,11 +26,31 @@ order and are sorted by peptide within each partition.
 
 The NGS job keeps existing read assignment, quality filters and translation.
 The worker checks each output column against the reads that passed filtering.
-It does not compute frequencies, enrichment, distributions, ranks, tests or
-charts. The UI offers no other result downloads. Existing analysis, chart
-and export interfaces remain available in the codebase for compatibility.
-The browser ignores the old `countsOnly` selector and never falls back to
-an analysis job if counting fails.
+Results shows a numeric table followed by two charts. Each chart can be
+downloaded as PNG or SVG.
+
+- **Descriptive statistics** lists total input, unassigned and passing reads.
+  The overall pass rate uses all input reads. Per-round rates use reads
+  assigned to that round, including those subsequently filtered out.
+- **Quality control flow** uses existing run counters. The Sankey diagram
+  separates unassigned reads from reads filtered after round assignment.
+  Each read ends in one outcome. Empty branches are hidden.
+- **Count distribution** groups detected peptides by read count in the
+  selected round. The denominator is the number of distinct peptides in
+  that round. Zero counts and empty ranges are omitted.
+
+The table and flow are available immediately. For CSVs up to 16 MiB a
+separate worker automatically streams the saved counts to populate the
+distribution. For larger files choose **Generate distribution**. Cancelling or retrying
+this step leaves the CSV and count checkpoints intact. The summary checks
+the header, row count and per-round totals. It does not rank peptides,
+estimate enrichment or run statistical tests.
+
+**Try with demo data** generates a deterministic [four-round synthetic FASTQ](apps/web/src/tools/cdna-display/demo.ts)
+in the browser. With default filters, 4,066 input reads yield 200 unassigned,
+270 filtered after assignment and 3,596 passing reads. The four count columns
+sum to 874, 894, 892 and 936. The original two-round test fixture remains
+independent of this example.
 
 The [t6 worker](apps/web/src/worker/t6/count.mjs) packs full peptide keys,
 combines repeated observations, partitions to browser-private storage
@@ -59,7 +79,8 @@ RoundLens was previously named cDNA-DISPLAY Analyzer. The application name now c
 
 The NGS browser worker connects the core FASTQ reader to the t6 counter.
 The CSV is a file in browser-private storage. The Results page downloads
-that file directly and never reads it back into a visualization table.
+that file directly. The summary worker retains only per-round totals and
+fixed-size histograms while reading the file in chunks.
 
 The split is deliberate:
 
@@ -192,7 +213,16 @@ To exercise the Drive flow locally:
    `VITE_GOOGLE_CLIENT_ID` + `VITE_GOOGLE_API_KEY`.
 3. Add yourself as a test user on the OAuth consent screen.
 
-The local-files flow needs no setup.
+Register the actual local origin and redirect URI (including the path) in
+the OAuth client. Sign in before selecting files. The redirect reloads the
+page and the browser cannot restore local file selections. Drive response
+bodies stream into the worker, with incremental gzip decompression if needed.
+An expired token during a run stops the job and leaves the tab in place.
+
+The local-files flow needs no setup. Use one FASTA record per reference.
+The NGS reference file picker accepts files up to 2 MiB. Reference input
+accepts A, C, G, T, N and whitespace, with at most 50,000 bases.
+Unsupported characters must be corrected before analysis.
 
 ## Status
 

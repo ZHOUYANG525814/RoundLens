@@ -1,4 +1,4 @@
-import type { CountRow, CountSummary } from "./countSummary";
+import { createCountSummary, type CountRow, type CountSummary } from "./countSummary";
 
 // Narrow projection of our own *completed* matrix. The compact serializer
 // restricts these leading columns to unquoted identifiers and integers.
@@ -8,8 +8,13 @@ function countHeader(samples: string[]) {
   return ["Peptide_Seq", ...samples.map(s => "Count_" + s)];
 }
 
-async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: AbortSignal, compact = false) {
+type TableCheck = { samples: string[]; rows: number; columns: { total: number }[] };
+async function* matrixRows(
+  source: Blob | null, summary: TableCheck, signal?: AbortSignal, compact = false,
+  accept?: (id: string, counts: number[]) => void,
+) {
   const header = countHeader(summary.samples);
+  const compactHeader = header.join(",");
   const expected = [header[0], "Dominant_DNA_Seq", ...header.slice(1)].join(",") + ",";
   if (!source) {
     if (summary.rows) throw new Error("Missing source table.");
@@ -19,6 +24,7 @@ async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: 
   let first = true;
   let carry = "";
   const sums = summary.columns.map(() => 0);
+  const counts = sums.slice();
   const reader = source.stream().getReader();
   const decoder = new TextDecoder("utf-8", { fatal: true });
   try {
@@ -34,7 +40,7 @@ async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: 
         const row = text.slice(pos, end);
         pos = end + 1;
         if (first) {
-          if (compact ? row !== header.join(",") : !row.startsWith(expected)) throw new Error("Unexpected matrix header.");
+          if (compact ? row !== compactHeader : !row.startsWith(expected)) throw new Error("Unexpected matrix header.");
           first = false;
           continue;
         }
@@ -50,12 +56,15 @@ async function* matrixRows(source: Blob | null, summary: CountSummary, signal?: 
             throw new Error("Invalid count value.");
           }
           sums[i] = sums[i]! + n;
+          counts[i] = n;
         }
         seen++;
+        if (accept) { accept(cells[0], counts); continue; }
         if (!compact) cells.splice(1, 1);
         batch.push(cells.join(",") + "\n");
       }
       carry = text.slice(pos);
+      if (compact && carry.length > Math.max(compactHeader.length, 256)) throw new Error("Oversized count row.");
       if (batch.length) yield batch;
       if (done) break;
     }
@@ -98,4 +107,16 @@ export async function findReference(source: Blob | null, summary: CountSummary, 
     }
   }
   return null;
+}
+
+// Consume each compact t6 row in the worker without serializing a second
+// matrix or retaining peptide identifiers. The stream checks the header,
+// row count and column totals against the completed job before returning.
+export async function summarizeCounts(source: Blob, samples: string[], rows: number, totals: number[]) {
+  const reducer = createCountSummary(samples, false);
+  const check = { samples, rows, columns: totals.map(total => ({ total })) };
+  const stream = matrixRows(source, check, undefined, true, reducer.accept);
+  // Callback mode consumes every row before returning, without yielding batches.
+  if (!(await stream.next()).done) throw new Error("Unexpected summary output.");
+  return reducer.finish(rows, totals);
 }

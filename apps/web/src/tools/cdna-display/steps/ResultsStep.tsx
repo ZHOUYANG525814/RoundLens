@@ -3,6 +3,7 @@ import { Download, FilePlus2, RotateCcw } from "lucide-react";
 import { useRunStore } from "@/state/useRunStore";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { buildCountReport } from "@/adapters/CountReport";
 import { CountPanel } from "../viz/CountPanel";
 import { clearSavedCounts } from "./CountRecovery";
 import { downloadBlob, sanitizeFilename } from "@/adapters/BrowserExporter";
@@ -14,11 +15,13 @@ export function ResultsStep() {
   const result = outcome?.partitioned;
   if (!result) return <p role="status">Run counting to prepare the CSV.</p>;
 
-  const filename = sanitizeFilename(projectName || "RoundLens") + "_Counts.csv";
-  function download(file: File) {
+  const base = sanitizeFilename(projectName || "RoundLens");
+  const filename = base + "_Counts.csv";
+  const reportName = base + "_Methods.docx";
+  function download(name: string, getBlob: () => Blob) {
     setError("");
     try {
-      downloadBlob(file, filename);
+      downloadBlob(getBlob(), name);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -48,8 +51,19 @@ export function ResultsStep() {
         <CardContent className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
             <code className="break-all text-sm" translate="no">{filename}</code>
-            <Button disabled={clearing} onClick={() => download(result.file)}>
+            <Button disabled={clearing} onClick={() => download(filename, () => result.file)}>
               <Download className="mr-1.5 h-4 w-4" /> Download counts
+            </Button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-4">
+            <div className="min-w-0 flex-1 basis-72 space-y-1">
+              <code className="break-all text-sm" translate="no">{reportName}</code>
+              <p className="text-sm text-muted-foreground">
+                Editable Word report with a Methods draft, primer sequences, filter settings and read counts by round.
+              </p>
+            </div>
+            <Button variant="outline" disabled={clearing} onClick={() => download(reportName, () => buildCountReport(outcome))}>
+              <Download className="mr-1.5 h-4 w-4" /> Download report
             </Button>
           </div>
           <p className="text-sm text-muted-foreground">

@@ -1,6 +1,6 @@
 import * as Comlink from "comlink";
 import { runCounts } from "./t6/count.mjs";
-import { runPipeline, translateDna, type PipelineProgress } from "@cdna/core";
+import { MAX_BARCODE_ERROR, MIN_VICTORY_MARGIN, runPipeline, translateDna, type PipelineProgress } from "@cdna/core";
 import type { IAuthProvider, IFastqSource } from "@cdna/types";
 import { LocalFastqSource } from "../adapters/LocalFastqSource";
 import { DriveFastqSource } from "../adapters/DriveFastqSource";
@@ -47,6 +47,16 @@ const api = {
     const auth = job.driveFiles.length > 0
       ? refreshingAuth(job.driveToken, refreshDriveToken)
       : null;
+    // This snapshot travels with the verified checkpoint, including across
+    // recovery in a different session. Never persist the job's OAuth token.
+    const run = {
+      project: job.projectName, startedUtc: new Date().toISOString(),
+      mode: job.mode === "per-round" && job.sourceRoundIndices ? "per-round" : "multiplexed",
+      includesDemo: job.includesDemo,
+      revision: import.meta.env.VITE_ROUNDLENS_REVISION,
+      workerBuild: self.location.pathname.match(/cdna\.worker-[\w-]+\.js$/)?.[0],
+      maxBarcodeError: MAX_BARCODE_ERROR, minMargin: MIN_VICTORY_MARGIN,
+    };
     const sources: IFastqSource[] = [
       ...job.localFiles.map((file) => new AutoDecompressFastqSource(new LocalFastqSource(file))),
       ...job.driveFiles.map((file) =>
@@ -96,7 +106,7 @@ const api = {
         });
         return {
           ...JSON.parse(qc.runStatsJson),
-          settings: job.settings, design: job.rounds,
+          settings: job.settings, design: job.rounds, run,
           provenance: await provenanceForJob(),
         };
       },

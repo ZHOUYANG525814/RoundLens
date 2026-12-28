@@ -1,7 +1,7 @@
 # RoundLens
 
 RoundLens offers two desktop browser workflows. **NGS** counts peptides in
-FASTQ files and downloads a single CSV. **Nanopore** analyzes predefined
+FASTQ files and offers a count CSV and an editable Word report. **Nanopore** analyzes predefined
 targets and linked states within individual reads.
 
 - Open local FASTQ or FASTQ.gz files and organize them by round.
@@ -23,6 +23,13 @@ on **Results**. Both input layouts use t6 automatically. The single
 uncompressed `<project>_Counts.csv` contains `Peptide_Seq` followed by
 `Count_<round>` columns in the configured order. Rows follow partition
 order and are sorted by peptide within each partition.
+
+Choose **Download report** for an editable `<project>_Methods.docx`.
+It includes a Methods draft, read totals, quality filters, per-round primer
+sequences and coding coordinates. The report uses the saved run even after
+**Resume and verify**. It includes project and round names. Check these and
+the primers before sharing. It omits raw reads, input filenames and Drive
+credentials. Add laboratory details from your records before publication.
 
 The NGS job keeps existing read assignment, quality filters and translation.
 The worker checks each output column against the reads that passed filtering.
@@ -64,7 +71,7 @@ a run. File size alone does not predict capacity.
 After the scan and initial checkpoint, progress is saved every 16 partitions.
 Reopen **Inputs** in the same browser profile and origin (including port),
 then choose **Resume and verify** to check the committed CSV and finish the
-remaining partitions. Recovery offers the count CSV independently of the open design.
+remaining partitions. Recovery offers the count CSV and Word report independently of the open design.
 The v2 checkpoint reader accepts v1 count workspaces and discards their
 display summaries when writing the next checkpoint. An interrupted scan requires the original inputs. Local site
 data includes the result, input names and design and may be evicted.

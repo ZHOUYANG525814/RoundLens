@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Locator } from "@playwright/test";
 import { readFile } from "node:fs/promises";
+import { unzipSync, strFromU8 } from "fflate";
 import { gzipSync } from "node:zlib";
 import { collectCounts, countCheckpoint, loadParityFixture, expectParityCounts } from "./downloads";
 import { resolve } from "node:path";
@@ -104,7 +105,13 @@ test("t6 merges gzip shards and recovers a verified CSV without the original FAS
   await page.getByRole("button", { name: "Resume and verify" }).click();
   const restored = await save(page, page.getByRole("button", { name: "Download recovered counts" }));
   expect(restored.bytes.equals(actual)).toBe(true);
-  await expect(page.getByRole("button", {name:"Download recovered QC"})).toHaveCount(0);
+  const report = await save(page, page.getByRole("button", { name: "Download recovered report" }));
+  const document = strFromU8(unzipSync(report.bytes)["word/document.xml"]!);
+  expect(document).toContain("parity");
+  expect(document).toContain("2 FASTQ files");
+  expect(document).toContain("1 gzip compressed");
+  expect(document).toContain("1,816");
+  expect(document).not.toContain("second.fastq.gz");
   page.once("dialog", dialog => dialog.accept());
   await page.getByRole("button", { name: "Clear saved counts" }).click();
   await expect(page.getByText("Saved counts on this device")).toHaveCount(0);
@@ -314,4 +321,32 @@ test("large CSVs defer the summary, allow cancellation and keep the flow visible
   await expect(page.getByTestId("count-funnel")).toContainText("Total reads · 4,066");
   await start.click();
   await expect(page.getByTestId("count-distribution")).toBeVisible();
+});
+
+test("editable report follows non-default filters, persists across reload and ignores a different draft", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Try with demo data" }).click();
+  await page.getByLabel("Project name", { exact: true }).fill("paper_trial");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await page.getByRole("button", { name: "Continue to Analyze" }).click();
+  await page.getByText("Advanced settings", { exact: true }).click();
+  await page.getByRole("spinbutton", { name: "Minimum mean read quality (Phred score)", exact: true }).fill("18");
+  await page.getByRole("spinbutton", { name: "Minimum mean coding sequence quality (Phred score)", exact: true }).fill("23");
+  await page.getByRole("checkbox", { name: "Discard reads with a stop codon" }).uncheck();
+  await page.getByRole("button", { name: "Count peptides", exact: true }).click();
+  const report = await save(page, page.getByRole("button", { name: "Download report", exact: true }));
+  expect(report.name).toBe("paper_trial_Methods.docx");
+  const parts = unzipSync(report.bytes);
+  expect(Object.keys(parts).sort()).toEqual(["[Content_Types].xml", "_rels/.rels", "word/document.xml"]);
+  const document = strFromU8(parts["word/document.xml"]!);
+  for (const text of ["Methods draft", "paper_trial", "Synthetic demo data", "GTCAATGCCTAGAGGCTCAGATCG",
+    "4,066", "3,686", "below 18", "below 23", "stop codon were retained", "positions 1 to 36", "roundlens-fastq-t6/v2"]) {
+    expect(document).toContain(text);
+  }
+  expect(document).not.toMatch(/synthetic_four_rounds.fastq|driveToken|pseudocount|undefined|NaN/);
+  await page.reload();
+  await page.getByLabel("Project name", { exact: true }).fill("unrelated_draft");
+  await page.getByRole("button", { name: "Resume and verify" }).click();
+  const recovered = await save(page, page.getByRole("button", { name: "Download recovered report" }));
+  expect(strFromU8(unzipSync(recovered.bytes)["word/document.xml"]!)).toBe(document);
 });

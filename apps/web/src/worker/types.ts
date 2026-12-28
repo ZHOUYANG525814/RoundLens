@@ -27,6 +27,8 @@ export interface DriveFileRef {
 }
 
 export interface PipelineJob {
+  projectName?: string;
+  includesDemo?: boolean;
   /** @deprecated Accepted for wire compatibility. Browser jobs always count with t6. */
   countsOnly?: boolean;
   localFiles: File[];

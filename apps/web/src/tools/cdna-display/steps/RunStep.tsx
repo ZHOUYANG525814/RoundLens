@@ -13,6 +13,7 @@ import {
 } from "@/worker/cdnaWorkerClient";
 import type { RoundConfigInput } from "@cdna/core";
 import { findDuplicateFastqGroups } from "@/lib/runGuards";
+import { isDemoFile } from "../demo";
 import { DriveAuthProvider } from "@/adapters/DriveAuthProvider";
 import { cdnaAnalysisErrors } from "@/lib/cdnaRunValidation";
 import { displayNumberInput, readNumberInput } from "@/lib/numberInput";
@@ -209,6 +210,8 @@ export function RunStep() {
       const outcome = await runInCdnaWorker(
         {
           countsOnly: true,
+          projectName: s.projectName,
+          includesDemo: jobLocalFiles.some(isDemoFile),
           localFiles: jobLocalFiles,
           driveFiles: jobDriveFiles,
           ...(driveToken ? { driveToken } : {}),

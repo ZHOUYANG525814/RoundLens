@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { buildCountReport } from "@/adapters/CountReport";
 import { downloadBlob } from "@/adapters/BrowserExporter";
 import { resumeCounts } from "@/worker/cdnaWorkerClient";
 import { listCounts, removeCounts } from "@/worker/t6/workspace";
@@ -41,7 +42,7 @@ export function CountRecovery() {
         setMessage("Checking saved counts…");
         const outcome = await resumeCounts(name, (done, total) => setMessage(`Saved ${done}/${total} partitions`));
         setResult(outcome);
-        setMessage("Verified. Download the CSV before clearing this workspace.");
+        setMessage("Verified. Download the CSV and report before clearing this workspace.");
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
@@ -67,6 +68,13 @@ export function CountRecovery() {
       {result?.partitioned && <div className="flex flex-wrap items-center gap-2">
         <span translate="no">{result.partitioned.folder.slice(-8)}</span>
         <Button onClick={() => downloadBlob(result.partitioned!.file, "RoundLens-counts.csv")}>Download recovered counts</Button>
+        <Button variant="outline" onClick={() => {
+          try {
+            downloadBlob(buildCountReport(result), "RoundLens-recovered-Methods.docx");
+          } catch (error) {
+            setMessage(error instanceof Error ? error.message : String(error));
+          }
+        }}>Download recovered report</Button>
       </div>}
     </section>
   );

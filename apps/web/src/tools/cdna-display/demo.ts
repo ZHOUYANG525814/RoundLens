@@ -28,6 +28,10 @@ export const DEMO_ROUNDS: ReadonlyArray<Omit<RoundForm, "id">> = forwards.map((f
 }));
 export const DEMO_REFERENCE = forwards.map(fw => fw + codingWindow(0) + reverseAnchor).join("NNNNN");
 
+// Keep the teaching-data warning even if the user renames the project.
+const demoFiles = new WeakSet<File>();
+export function isDemoFile(file: File) { return demoFiles.has(file); }
+
 export async function loadDemoFastq(): Promise<File> {
   const records: string[] = [];
   function add(n: number, seq: string, quality = "I".repeat(seq.length)) {
@@ -46,5 +50,7 @@ export async function loadDemoFastq(): Promise<File> {
   });
   add(120, "A".repeat(82), "$".repeat(82));
   add(80, "C".repeat(82));
-  return new File(records, "synthetic_four_rounds.fastq", { type: "application/octet-stream" });
+  const file = new File(records, "synthetic_four_rounds.fastq", { type: "application/octet-stream" });
+  demoFiles.add(file);
+  return file;
 }

@@ -9,6 +9,9 @@ import topLevelAwait from "vite-plugin-top-level-await";
 // factory because Vite needs to re-instantiate the chain per worker build.
 export default defineConfig({
   plugins: [react(), wasm(), topLevelAwait()],
+  define: {
+    "import.meta.env.VITE_ROUNDLENS_REVISION": JSON.stringify(process.env.VERCEL_GIT_COMMIT_SHA || ""),
+  },
   resolve: {
     alias: {
       "@": fileURLToPath(new URL("./src", import.meta.url)),

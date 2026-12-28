@@ -58,7 +58,8 @@ export async function loadParityFixture(page: Page) {
 export async function collectCounts(page: Page) {
   const button = page.getByRole("button", { name: "Download counts", exact: true });
   await expect(button).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByRole("button", { name: /^Download/i })).toHaveCount(1);
+  await expect(page.getByRole("button", { name: /^Download/i })).toHaveCount(2);
+  await expect(page.getByRole("button", { name: "Download report", exact: true })).toBeVisible();
   await expect(page.locator('[data-testid="count-trajectory"], [aria-label="Reference label"]')).toHaveCount(0);
   await expect(page.getByText(/enrichment|trajectory|pseudocount|FDR/i)).toHaveCount(0);
   const [download] = await Promise.all([page.waitForEvent("download"), button.click()]);

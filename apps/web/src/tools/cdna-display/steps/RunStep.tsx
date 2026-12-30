@@ -42,6 +42,8 @@ export function RunStep() {
   const rounds = useRunStore((s) => s.rounds);
   const pipelineMode = useRunStore((s) => s.pipelineMode);
   const projectName = useRunStore((s) => s.projectName);
+  const saveDna = useRunStore((s) => s.saveDna);
+  const setSaveDna = useRunStore((s) => s.setSaveDna);
   const referenceSeq = useRunStore((s) => s.referenceSeq);
   const previewResults = useRunStore((s) => s.previewResults);
   const expectedFileNames = useRunStore((s) => s.expectedFileNames);
@@ -210,6 +212,7 @@ export function RunStep() {
       const outcome = await runInCdnaWorker(
         {
           countsOnly: true,
+          saveDna: s.saveDna,
           projectName: s.projectName,
           includesDemo: jobLocalFiles.some(isDemoFile),
           localFiles: jobLocalFiles,
@@ -281,7 +284,7 @@ export function RunStep() {
   const statusText = {
     idle: `Ready to count ${total} ${total === 1 ? "file" : "files"} across ${rounds.length} rounds.`,
     running: "Reading files, assigning reads to rounds and counting peptides.",
-    done: "Count CSV ready.",
+    done: saveDna ? "Peptide and DNA counts ready." : "Count CSV ready.",
     error: "Counting stopped with an error.",
     cancelled: "Counting cancelled.",
   }[status];
@@ -297,7 +300,7 @@ export function RunStep() {
           </div>
           {status !== "running" && (
             <Button size="lg" onClick={start} disabled={analysisErrors.length > 0}>
-              <Play className="mr-1.5 h-4 w-4" /> Count peptides
+              <Play className="mr-1.5 h-4 w-4" /> <span>{saveDna ? "Count peptides and DNA" : "Count peptides"}</span>
             </Button>
           )}
           {status === "running" && (
@@ -308,8 +311,19 @@ export function RunStep() {
         </CardHeader>
 
         <CardContent className="space-y-3">
+          <div className="space-y-1">
+            <label className="flex items-center gap-2 text-sm font-medium">
+              <input type="checkbox" checked={saveDna} disabled={status === "running"}
+                aria-describedby="save-dna-help" onChange={e => setSaveDna(e.target.checked)} />
+              <span>Save DNA counts alongside peptide counts</span>
+            </label>
+            <p id="save-dna-help" className="text-xs text-muted-foreground">
+              Keep distinct coding sequences and their peptide labels in a second CSV. This uses more local storage.
+              Choose before counting. Peptide counts alone cannot recover DNA.
+            </p>
+          </div>
           <p className="text-sm text-muted-foreground">
-            t6 saves the count CSV in this browser. After the input scan, use Inputs to recover or clear saved counts.
+            Counts stay in this browser. Use Inputs to recover or clear saved counts after the input scan.
           </p>
           {analysisErrors.length > 0 && <div className="rounded border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive">{analysisErrors.map((error) => <div key={error}>• {error}</div>)}</div>}{errorMessage && <div role="alert" className="rounded border border-destructive/50 bg-destructive/5 p-3 text-sm text-destructive">{errorMessage}</div>}</CardContent>
       </Card>

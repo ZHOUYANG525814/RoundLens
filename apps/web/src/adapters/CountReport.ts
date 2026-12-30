@@ -1,3 +1,4 @@
+import { MAX_RANKED_ROWS, separateDna, validateSelection, type ExportDetails } from "../tools/cdna-display/exports/countExport";
 import type { DemultiplexSettings, RoundConfigInput } from "@cdna/core";
 import type { RunProvenance } from "../worker/provenance";
 import type { PipelineOutcome } from "../worker/types";
@@ -24,9 +25,44 @@ interface CountRecord {
 
 const fmt = (n: number) => n.toLocaleString("en-US");
 
-export function buildCountReport(outcome: PipelineOutcome) {
+function exportSection(details: ExportDetails, counting: CountRecord["counting"], dnaRows?: number) {
+  const { selection, name, passing, sourceRows, written } = details;
+  const level = details.level;
+  if (sourceRows !== (level === "DNA" ? dnaRows : counting.rows)) throw Error("Export and saved count table disagree.");
+  const { samples, counts } = counting;
+  validateSelection({samples, columns: counts.map(total => ({total})), rows: sourceRows}, selection);
+  if (!Number.isSafeInteger(passing) || passing < 0 || passing > sourceRows ||
+      written !== (selection.kind === "top" ? Math.min(passing, MAX_RANKED_ROWS) : passing))
+    throw Error("Inconsistent filtered row counts.");
+  const description = [
+    "Only rows with a raw count strictly greater than " + selection.minimum +
+    " in every round were retained.",
+  ];
+  if (selection.kind === "top") {
+    const { earlier, later } = selection;
+    description.push("All rounds were filtered before ranking, including those outside the selected pair.",
+      "The normalized ratio was (count in " + samples[later] + " / " + fmt(counts[later]!) +
+      ") divided by (count in " + samples[earlier] + " / " + fmt(counts[earlier]!) +
+      "). Totals include all reads passing QC in each round before row filtering. No pseudocount was added.",
+      "Up to 100 filtered rows were retained in descending ratio order. Ties were resolved by ascending " + level + " sequence.");
+  } else description.push("Rows kept their original order.");
+  return [
+    p("Filtered " + level + (selection.kind === "top" ? " Top 100" : " counts"), "title", false, true), p(name, "sequence"),
+    p("Export settings", "heading"), p(description.join(" ")),
+    p("Rows included", "heading"),
+    table([6500,3400], [
+      ["Stage","Rows"], ["Original " + level + " table",fmt(sourceRows)],
+      ["After count filter",fmt(passing)],
+      ["Written to CSV",fmt(written)],
+    ]),
+    p("Read counts and QC statistics on the preceding pages describe the full run. The derived table is descriptive. Its order does not establish statistical significance or activity.", "note"),
+  ];
+}
+
+export function buildCountReport(outcome: PipelineOutcome, exports: readonly ExportDetails[] = []) {
   const { run, settings, design, provenance, counting } = JSON.parse(outcome.runStatsJson) as CountRecord;
   const { rounds, total, assigned, passed, rate } = readSummary(outcome);
+  const dna = separateDna(outcome);
   const u = outcome.unassignedBreakdown;
   const unassigned = outcome.globalUnassigned;
   if (!settings || !provenance?.inputs || !counting || design?.length !== rounds.length ||
@@ -94,7 +130,7 @@ export function buildCountReport(outcome: PipelineOutcome) {
     !run ? "Older run. Verify the original project, input layout, software revision and barcode settings." : "";
 
   return wordDocument([
-    p(label, "label"), p("Peptide counting report", "title"),
+    p(label, "label"), p(dna ? "DNA and peptide counting report" : "Peptide counting report", "title"),
     p(project + "    /    " + layout, "note"),
     ...(warning ? [p(warning, "warning")] : []),
     p("Read counts by round", "heading"),
@@ -137,12 +173,17 @@ export function buildCountReport(outcome: PipelineOutcome) {
       ["Translation", "Standard genetic code. Unresolved codons are shown as X."],
     ]),
     p("How to use the counts", "heading"),
-    p("Each CSV row represents one peptide sequence. Columns give raw read counts by round. A zero means the peptide was not detected among passing reads. Counts alone do not establish binding affinity or statistical significance."),
+    p("Each row in the full peptide CSV represents one peptide sequence. Columns give raw read counts by round. A zero means the peptide was not detected among passing reads. Counts alone do not establish binding affinity or statistical significance."),
+    ...(dna ? [p("The separate DNA table has " + fmt(dna.rows) +
+      " distinct DNA rows. Each row preserves the normalized coding sequence of reads passing QC and its peptide. " +
+      "Different coding sequences can share a peptide. Their counts are combined in the peptide table. " +
+      "The DNA table excludes read names, quality strings and flanking bases. Filters apply independently to each table.")] : []),
     p("Run record", "heading"),
     p(`RoundLens    /    ${counting.protocol}    /    ${scoringEngine}`, "note"),
     p(`Build    ${build}`, "note"),
     p("Source    https://github.com/ZHOUYANG525814/RoundLens", "note"),
     p("Design reference fingerprint (SHA-256)", "note"),
     p(provenance.referenceSha256 || "Not recorded", "sequence"),
+    ...exports.flatMap(details => exportSection(details, counting, dna?.rows)),
   ]);
 }

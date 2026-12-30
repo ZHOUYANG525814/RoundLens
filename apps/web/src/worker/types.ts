@@ -29,6 +29,7 @@ export interface DriveFileRef {
 export interface PipelineJob {
   projectName?: string;
   includesDemo?: boolean;
+  saveDna?: boolean;
   /** @deprecated Accepted for wire compatibility. Browser jobs always count with t6. */
   countsOnly?: boolean;
   localFiles: File[];
@@ -71,7 +72,13 @@ export interface PipelineLogMsg {
 // The NGS browser returns a file-backed CSV in partitioned.file. Legacy
 // analysis consumers keep their original fields and standalone APIs.
 export interface PipelineOutcome {
-  partitioned?: { folder: string; file: File };
+  partitioned?: {
+    folder: string;
+    file: File;
+    // Only a separately verified matrix from the same run may populate this.
+    // Peptide-only workspaces (including t6 v1/v2) leave it absent.
+    dna?: { file: File; rows: number };
+  };
   countSummary?: import("../tools/cdna-display/viz/countSummary").CountSummary;
   countError?: string;
   runStatsJson: string;

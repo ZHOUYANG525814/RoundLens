@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { strFromU8, unzipSync } from "fflate";
+import { tableFor } from "../src/tools/cdna-display/exports/countExport";
 import { buildCountReport } from "../src/adapters/CountReport";
 import type { PipelineOutcome } from "../src/worker/types";
 
@@ -63,4 +64,36 @@ describe("NGS Word report", () => {
     expect(() => buildCountReport({ ...outcome, globalUnassigned: 0 })).toThrow(/Unassigned/);
     expect(() => buildCountReport({ ...outcome, roundNames: ["Selection", "Baseline"] })).toThrow(/matching count settings/);
   });
+});
+
+it("documents all prepared tables in one report and keeps QC totals unchanged", async () => {
+  const {outcome, record} = savedRun();
+  record.counting.rows = 9;
+  outcome.runStatsJson = JSON.stringify(record);
+  const word = buildCountReport(outcome, [{
+    level:"Peptide", name:"demo_Filtered.csv", sourceRows:9, passing:3, written:3,
+    selection:{kind:"filtered",minimum:1},
+  }, {
+    level:"Peptide", name:"demo_Top100.csv", sourceRows:9, passing:3, written:3,
+    selection:{kind:"top",earlier:0,later:1,minimum:1},
+  }]);
+  const text = strFromU8(unzipSync(new Uint8Array(await word.arrayBuffer()))["word/document.xml"]!);
+  for (const phrase of ["demo_Filtered.csv","demo_Top100.csv","count in Selection / 9","count in Baseline / 9",
+    "strictly greater than 1 in every round","Up to 100 filtered rows","No pseudocount"]) expect(text).toContain(phrase);
+  expect(await xml(outcome)).not.toContain("demo_Top100.csv");
+});
+
+it("refuses stale sizes, aliased DNA files and inconsistent report entries", async () => {
+  const {outcome,record} = savedRun();
+  const file = {name:"counts.csv",size:128} as File;
+  outcome.partitioned = {file,folder:"local",dna:{file,rows:16}};
+  expect(() => tableFor(outcome,"DNA")).toThrow(/separate DNA/);
+  expect(await xml(outcome)).not.toContain("DNA and peptide counting report");
+  const details = {level:"Peptide",name:"table.csv",sourceRows:16,passing:1,written:1,
+    selection:{kind:"top",earlier:0,later:1,minimum:0}} as const;
+  expect(() => buildCountReport(outcome,[{...details,level:"DNA"}])).toThrow(/disagree/);
+  expect(() => buildCountReport(outcome,[{...details,written:0}])).toThrow(/row counts/);
+  expect(() => buildCountReport(outcome,[{...details,selection:{...details.selection,later:2}}])).toThrow(/two different/);
+  outcome.runStatsJson = JSON.stringify({...record, counting:{...record.counting, bytes:129}});
+  expect(() => tableFor(outcome)).toThrow(/size has changed/);
 });

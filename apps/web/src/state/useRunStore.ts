@@ -94,6 +94,7 @@ export interface RunState extends SourceChecks {
   rounds: RoundForm[];
   adaptive: boolean;
   filterStop: boolean;
+  saveDna: boolean;
   useWasm: boolean;
   pipelineMode: PipelineMode;
   /** Per-read mean Phred gate. Default 20 (Illumina Q≥20 is the standard
@@ -138,6 +139,7 @@ export interface RunState extends SourceChecks {
   removeRound: (id: string) => void;
   setAdaptive: (v: boolean) => void;
   setFilterStop: (v: boolean) => void;
+  setSaveDna: (v: boolean) => void;
   setUseWasm: (v: boolean) => void;
   setPipelineMode: (m: PipelineMode) => void;
   setMinMeanPhred: (v: number) => void;
@@ -210,6 +212,7 @@ export const useRunStore = create<RunState>((set, get) => ({
   rounds: [defaultRound(0), defaultRound(1)],
   adaptive: true,
   filterStop: true,
+  saveDna: false,
   useWasm: true,
   minMeanPhred: 20,
   minMeanPhredCds: 20,
@@ -285,6 +288,7 @@ export const useRunStore = create<RunState>((set, get) => ({
     set({ rounds: get().rounds.filter((r) => r.id !== id), previewResults: [], ...invalidatedRun() });
   },
   setAdaptive: (v) => set({ adaptive: v, ...invalidatedRun() }),
+  setSaveDna: (v) => set({ saveDna: v, ...invalidatedRun() }),
   setFilterStop: (v) => set({ filterStop: v, ...invalidatedRun() }),
   setUseWasm: (v) => set({ useWasm: v, ...invalidatedRun() }),
   setPipelineMode: (mode) => {
@@ -357,6 +361,7 @@ export const useRunStore = create<RunState>((set, get) => ({
       })),
       adaptive: true,
       filterStop: config.settings.filterStop,
+      saveDna: false,
       useWasm: config.settings.useWasm,
       minMeanPhred: config.settings.minMeanPhred,
       minMeanPhredCds: config.settings.minMeanPhredCds,
@@ -391,6 +396,7 @@ export const useRunStore = create<RunState>((set, get) => ({
       rounds: [defaultRound(0), defaultRound(1)],
       adaptive: true,
       filterStop: true,
+      saveDna: false,
       useWasm: true,
       minMeanPhred: 20,
       minMeanPhredCds: 20,

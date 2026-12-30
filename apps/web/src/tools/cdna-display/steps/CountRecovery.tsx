@@ -1,7 +1,6 @@
+import { CountDownloads, type DownloadOperation } from "../exports/CountDownloads";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { buildCountReport } from "@/adapters/CountReport";
-import { downloadBlob } from "@/adapters/BrowserExporter";
 import { resumeCounts } from "@/worker/cdnaWorkerClient";
 import { listCounts, removeCounts } from "@/worker/t6/workspace";
 import type { PipelineOutcome } from "@/worker/types";
@@ -18,6 +17,7 @@ export async function clearSavedCounts(folder: string) {
 export function CountRecovery() {
   const [folders, setFolders] = useState<Awaited<ReturnType<typeof listCounts>>>([]);
   const [busy, setBusy] = useState(false);
+  const [operation, setOperation] = useState<DownloadOperation>(null);
   const [message, setMessage] = useState("");
   const [result, setResult] = useState<PipelineOutcome>();
   const active = useRunStore(s => s.outcome?.partitioned?.folder);
@@ -42,7 +42,7 @@ export function CountRecovery() {
         setMessage("Checking saved counts…");
         const outcome = await resumeCounts(name, (done, total) => setMessage(`Saved ${done}/${total} partitions`));
         setResult(outcome);
-        setMessage("Verified. Download the CSV and report before clearing this workspace.");
+        setMessage("Verified. Download your tables and report before clearing this workspace.");
       }
     } catch (error) {
       setMessage(error instanceof Error ? error.message : String(error));
@@ -60,22 +60,14 @@ export function CountRecovery() {
       {saved.map(({ name, label, ready }) => (
         <div className="flex flex-wrap items-center gap-2" key={name}>
           <span translate="no" className="mr-auto break-all">{label}</span>
-          {ready && <Button size="sm" disabled={busy} onClick={() => void open(name, false)}>Resume and verify</Button>}
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => void open(name, true)}>Clear saved counts</Button>
+          {ready && <Button size="sm" disabled={busy || !!operation} onClick={() => void open(name, false)}>Resume and verify</Button>}
+          <Button variant="outline" size="sm" disabled={busy || !!operation} onClick={() => void open(name, true)}>Clear saved counts</Button>
         </div>
       ))}
       <p role="status">{message}</p>
-      {result?.partitioned && <div className="flex flex-wrap items-center gap-2">
-        <span translate="no">{result.partitioned.folder.slice(-8)}</span>
-        <Button onClick={() => downloadBlob(result.partitioned!.file, "RoundLens-counts.csv")}>Download recovered counts</Button>
-        <Button variant="outline" onClick={() => {
-          try {
-            downloadBlob(buildCountReport(result), "RoundLens-recovered-Methods.docx");
-          } catch (error) {
-            setMessage(error instanceof Error ? error.message : String(error));
-          }
-        }}>Download recovered report</Button>
-      </div>}
+      {result?.partitioned && <CountDownloads key={result.partitioned.folder} outcome={result}
+        base={"RoundLens-recovered-" + result.partitioned.folder.slice(-8)} disabled={busy} recovered
+        operation={operation} setOperation={setOperation} />}
     </section>
   );
 }

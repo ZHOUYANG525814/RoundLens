@@ -97,12 +97,13 @@ const api = {
       .reduce((sum, n) => sum + n, 0);
     return runCounts({
       samples: sampleNames,
+      paired: job.saveDna === true,
       length: Math.max(...job.rounds.map(r => (r.cdsEnd - r.cdsStart + 1) / 3)),
       inputBytes,
       async consume(accept) {
         const qc = await runPipeline({
           ...request,
-          onAcceptedDna(round, dna) { accept(round, translateDna(dna)); },
+          onAcceptedDna(round, dna) { accept(round, translateDna(dna), dna); },
         });
         return {
           ...JSON.parse(qc.runStatsJson),

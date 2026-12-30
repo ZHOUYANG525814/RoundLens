@@ -1,12 +1,14 @@
 # RoundLens
 
+[DNA counts, filters and Top 100](#choosing-files-in-the-user-edition) · [Frozen NGS benchmark source](https://github.com/ZHOUYANG525814/RoundLens/tree/b9e6a4433e34a61df4dd3ca8f89d768b04ded306)
+
 [Open RoundLens][app] · [Example](#worked-example) · [Performance](#performance) · [Methods and citation](#methods-and-citation) · [Source guide](#source-guide) · [Report an issue][issues]
 
 RoundLens counts peptides across sequencing rounds and reports quality control metrics in a desktop browser. It reads local FASTQ and FASTQ.gz files on your computer without uploading them to a RoundLens server. Google Drive is optional.
 
 | Module | Question | Main outputs |
 | --- | --- | --- |
-| Next-generation sequencing (NGS) | How many reads support each peptide in each round? | A count table, quality control (QC) charts and an editable Word report |
+| Next-generation sequencing (NGS) | How many reads support each peptide in each round? | Peptide counts, optional DNA counts, filtered tables, QC charts and one editable Word report |
 | Targeted Nanopore | Which states occur at the specified positions, and which occur together on the same read? | Per-target and linked-combination tables, a QC report and run records |
 
 Use a [desktop or laptop browser][device]. The application does not support phones or tablets. In NGS, the four views are **Inputs**, **Design**, **Analyze** and **Results**.
@@ -23,9 +25,11 @@ Use a [desktop or laptop browser][device]. The application does not support phon
 
 Compare each column total with **Passed QC** for that round in your report. A match confirms the read total but cannot detect reads attributed to the wrong peptide within the same round.
 
+Select **Save DNA counts alongside peptide counts** on Analyze to see the same 491 peptides represented by 492 distinct coding sequences in the demo. The extra row illustrates how two DNA sequences can share one peptide.
+
 ## Performance
 
-A local Chrome benchmark of [`b9e6a44`][revision] covered seven synthetic NGS datasets, with three runs per dataset. The largest contained **100 million distinct peptide identifiers** across four rounds. The median time to a complete CSV at that scale was **77 min 44 s**.
+The optional DNA output and filtered exports are outside the scope of the frozen benchmark. A local Chrome benchmark of [`b9e6a44`][revision] covered seven synthetic NGS datasets, with three runs per dataset. The largest contained **100 million distinct peptide identifiers** across four rounds. The median time to a complete CSV at that scale was **77 min 44 s**.
 
 | Distinct identifiers across rounds | Uncompressed input | Median (s) | Min–max (s) |
 | ---: | ---: | ---: | ---: |
@@ -44,16 +48,25 @@ Input size and the number of identifiers increased together under a fixed synthe
 
 NGS accepts separate files for each round or files containing pooled reads. Both layouts produce the same columns. RoundLens does not merge paired-end reads. Report any prior merging separately.
 
-### Files to keep together
+### Choosing files in the user edition
 
-| Download location | Count table | Editable report |
-| --- | --- | --- |
-| [Results][result] | `<project>_Counts.csv` | `<project>_Methods.docx` |
-| [Inputs → Resume and verify][recovery] | `RoundLens-counts.csv` | `RoundLens-recovered-Methods.docx` |
+On **Analyze**, select **Save DNA counts alongside peptide counts** before counting if you need both tables. It is off by default because it increases local storage and computation. New runs and legacy config imports start in peptide-only mode. **Run again** keeps the previous choice.
 
-Use **Download counts** and **Download report** on the Results page. Keep each pair in its own folder because recovered files have generic names. The recovered report uses the saved run, even if another project is open.
+| File | Contents |
+| --- | --- |
+| `<project>_Counts.csv` | One row per peptide and one integer count per round |
+| `<project>_DNA_Counts.csv` | One row per distinct coding sequence passing QC, its peptide label and counts in the same round order |
+| Filtered Peptide and Filtered DNA | Rows with counts strictly above the chosen threshold in every round, in original order |
+| Filtered Peptide Top 100 and Filtered DNA Top 100 | Up to 100 passing rows, sorted by normalized ratio for the two checked rounds |
+| `<project>_Methods.docx` | Run settings, full QC totals and the current prepared table settings |
 
-`Peptide_Seq` identifies a distinct peptide. The `Count_<round>` columns give integer read counts in the configured round order. Zero means that no passing read supported that peptide in that round. Row order carries no rank. Raw counts alone do not measure enrichment or activity.
+DNA counts preserve the normalized coding sequence seen by the counter. Read names, quality strings and flanking bases are excluded. An older peptide table cannot recover DNA. A zero in a count column means no passing read supported that key in that round.
+
+Set the two thresholds independently. A threshold of zero still requires a positive count in every round. To rank rows, check two rounds. RoundLens divides the later column's share by the earlier column's share, in saved column order. The denominator for each share is that round's full QC-passing total. Ties are resolved by sequence in ascending order. This ratio is descriptive.
+
+Select **Prepare** and then **Download** for each derived table. Download the report after preparing all desired tables. Changing a threshold invalidates that level's two derived tables. Changing the pair invalidates both rankings. After **Inputs → Resume and verify**, file names share a workspace ID. Prepare derived tables again to include them in a recovered report.
+
+A filtered copy of a source table larger than 16 MiB uses browser storage. Finish downloads in all tabs before choosing **Clear filtered copies**. This keeps full counts and recovery data. **Clear saved counts** removes the entire workspace.
 
 ### Reading the results page
 

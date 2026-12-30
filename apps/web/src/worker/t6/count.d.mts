@@ -4,7 +4,8 @@ export type CountInput = {
   samples: string[];
   length: number;
   inputBytes: number;
-  consume: (accept: (round: number, peptide: string) => void) => Promise<Record<string, unknown>>;
+  paired?: boolean;
+  consume: (accept: (round: number, peptide: string, dna: string) => void) => Promise<Record<string, unknown>>;
 };
 
 export function runCounts(

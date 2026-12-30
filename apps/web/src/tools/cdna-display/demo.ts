@@ -39,7 +39,13 @@ export async function loadDemoFastq(): Promise<File> {
   }
   forwards.forEach((fw, i) => {
     const read = (id: number) => fw + codingWindow(id) + reverseAnchor;
-    repeats[i]!.forEach((n, id) => add(n, read(id)));
+    // Two distinct spellings of the first synthetic label. Keep all peptide
+    // counts and QC totals unchanged so both output modes share a reference.
+    repeats[i]!.forEach((n, id) => {
+      const alternate = id === 0 ? Math.floor(n / 2) : 0;
+      add(n - alternate, read(id));
+      if (alternate) add(alternate, fw + "TGC" + codingWindow(id).slice(3) + reverseAnchor);
+    });
     let id = 3;
     copies[i]!.forEach((size, bin) => {
       for (let j = 0; j < size; j++) add(bin + 1, read(id++));

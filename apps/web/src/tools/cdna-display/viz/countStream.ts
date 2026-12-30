@@ -4,16 +4,23 @@ import { createCountSummary, type CountRow, type CountSummary } from "./countSum
 // restricts these leading columns to unquoted identifiers and integers.
 // Never accept arbitrary user CSV, and fail if the source schema changes.
 const encoder = new TextEncoder();
-function countHeader(samples: string[]) {
-  return ["Peptide_Seq", ...samples.map(s => "Count_" + s)];
+export type CountLevel = "Peptide" | "DNA";
+export function countHeader(samples: string[], level: CountLevel = "Peptide") {
+  const header = ["Peptide_Seq", ...samples.map(s => "Count_" + s)];
+  if (level === "DNA") header.unshift("DNA_Seq");
+  return header;
 }
 
-type TableCheck = { samples: string[]; rows: number; columns: { total: number }[] };
-async function* matrixRows(
+export type TableCheck = { level?: CountLevel; samples: string[]; rows: number; columns: { total: number }[] };
+export async function* matrixRows(
   source: Blob | null, summary: TableCheck, signal?: AbortSignal, compact = false,
-  accept?: (id: string, counts: number[]) => void,
+  accept?: (id: string, counts: number[]) => void | boolean,
+  // Custom exports opt into chunk boundaries for progress and backpressure.
+  exportChunks = false,
 ) {
-  const header = countHeader(summary.samples);
+  const paired = summary.level === "DNA";
+  if (paired && (!compact || !exportChunks || !accept)) throw new Error("Expected a paired export.");
+  const header = countHeader(summary.samples, summary.level);
   const compactHeader = header.join(",");
   const expected = [header[0], "Dominant_DNA_Seq", ...header.slice(1)].join(",") + ",";
   if (!source) {
@@ -44,7 +51,7 @@ async function* matrixRows(
           first = false;
           continue;
         }
-        const offset = compact ? 1 : 2;
+        const offset = compact && !paired ? 1 : 2;
         const cells = compact ? row.split(",") : row.split(",", 2 + sums.length);
         if (cells.length !== offset + sums.length || !cells[0] || /["\r]/.test(cells[0] + cells[1])) {
           throw new Error("Invalid count row.");
@@ -59,13 +66,21 @@ async function* matrixRows(
           counts[i] = n;
         }
         seen++;
-        if (accept) { accept(cells[0], counts); continue; }
+        if (accept) {
+          const peptide = cells[paired ? 1 : 0]!;
+          if (exportChunks && !/^[A-Z*]{1,64}$/.test(peptide)) throw new Error("Invalid peptide identifier.");
+          if (paired && !/^[ACGTRYSWKMBDHVN]{1,192}$/i.test(cells[0])) throw new Error("Invalid DNA identifier.");
+          // Both identifier columns have been validated as unquoted ASCII.
+          const keep = accept(paired ? cells[0] + "," + peptide : peptide, counts);
+          if (exportChunks && keep) batch.push(row);
+          continue;
+        }
         if (!compact) cells.splice(1, 1);
         batch.push(cells.join(",") + "\n");
       }
       carry = text.slice(pos);
-      if (compact && carry.length > Math.max(compactHeader.length, 256)) throw new Error("Oversized count row.");
-      if (batch.length) yield batch;
+      if (compact && carry.length > Math.max(compactHeader.length, paired ? 384 : 256)) throw new Error("Oversized count row.");
+      if (batch.length || exportChunks) yield batch;
       if (done) break;
     }
     if (first || carry || seen !== summary.rows || sums.some((n, i) => n !== summary.columns[i]!.total)) {

@@ -106,6 +106,8 @@ test("t6 merges gzip shards and recovers a verified CSV without the original FAS
   const restored = await save(page, page.getByRole("button", { name: "Download recovered counts" }));
   expect(restored.bytes.equals(actual)).toBe(true);
   const report = await save(page, page.getByRole("button", { name: "Download recovered report" }));
+  expect(restored.name).toMatch(/^RoundLens-recovered-[a-f0-9]{8}_Counts\.csv$/);
+  expect(report.name).toBe(restored.name.replace("_Counts.csv", "_Methods.docx"));
   const document = strFromU8(unzipSync(report.bytes)["word/document.xml"]!);
   expect(document).toContain("parity");
   expect(document).toContain("2 FASTQ files");
@@ -321,6 +323,53 @@ test("large CSVs defer the summary, allow cancellation and keep the flow visible
   await expect(page.getByTestId("count-funnel")).toContainText("Total reads · 4,066");
   await start.click();
   await expect(page.getByTestId("count-distribution")).toBeVisible();
+
+  // Exercise the real OPFS cleanup without preparing a multi-gigabyte file.
+  const copy = "filtered-12345678-1234-4321-8123-123456789abc.csv";
+  const names = async (seed: boolean) => page.evaluate(async ({seed,copy}) => {
+    const root = await navigator.storage.getDirectory();
+    for await (const [id, dir] of root.entries()) {
+      if (!id.startsWith("rl-ngs-t6-") || !(dir instanceof FileSystemDirectoryHandle)) continue;
+      if (seed) {
+        await dir.getFileHandle(copy, { create: true });
+        await dir.getFileHandle("filtered-other.csv", { create: true });
+        await dir.getDirectoryHandle(copy.replace("abc.csv", "def.csv"), { create: true });
+      }
+      const files: string[] = [];
+      for await (const name of dir.keys()) files.push(name);
+      return files.sort();
+    }
+    throw Error("Missing saved workspace.");
+  }, {seed, copy});
+  const before = await names(true);
+  const clear = page.getByRole("button", {name:"Clear filtered copies"});
+  page.once("dialog", dialog => dialog.dismiss());
+  await clear.click();
+  expect(await names(false)).toEqual(before);
+  page.once("dialog", dialog => dialog.accept());
+  await clear.click();
+  await expect(page.getByText(/Filtered copies removed: 1/)).toBeVisible();
+  expect(await names(false)).toEqual(before.filter(name => name !== copy));
+  await page.reload();
+  await page.getByRole("button", {name:"Resume and verify"}).click();
+  await expect(page.getByRole("button", {name:"Download recovered counts"})).toBeEnabled();
+});
+
+test("export cancellation keeps the full CSV and protects active work", async ({ page }) => {
+  await page.route(/countExport\.worker[.-]/, route => route.fulfill({
+    contentType: "application/javascript",
+    body: 'self.onmessage = e => { if (e.data === "cancel") self.postMessage({type:"error",message:"Export cancelled."}) }',
+  }), {times:1});
+  await runTeachingDemo(page);
+  const button = (name: string) => page.getByRole("button", {name,exact:true});
+  const original = await save(page,button("Download counts"));
+  await button("Prepare filtered Peptide").click();
+  for (const name of ["Clear saved counts", "Run again", "New run", "Download report"])
+    await expect(button(name)).toBeDisabled();
+  await button("Cancel export").click();
+  await expect(page.getByText("Export cancelled.")).toBeVisible();
+  await expect(button("Clear saved counts")).toBeEnabled();
+  expect((await save(page,button("Download counts"))).bytes.equals(original.bytes)).toBe(true);
 });
 
 test("editable report follows non-default filters, persists across reload and ignores a different draft", async ({ page }) => {
@@ -349,4 +398,68 @@ test("editable report follows non-default filters, persists across reload and ig
   await page.getByRole("button", { name: "Resume and verify" }).click();
   const recovered = await save(page, page.getByRole("button", { name: "Download recovered report" }));
   expect(strFromU8(unzipSync(recovered.bytes)["word/document.xml"]!)).toBe(document);
+});
+
+test("custom CSVs use the full saved table and keep recovery and reports independent", async ({page}) => {
+  const button = (name: string) => page.getByRole("button", {name,exact:true});
+  await page.goto("/");
+  await button("Try with demo data").click();
+  await button("Continue").click();
+  await page.getByRole("button", {name:"Continue to Analyze"}).click();
+  await button("Count peptides").click();
+  const raw = await save(page,button("Download counts"));
+  const [header,...rows] = raw.bytes.toString().trimEnd().split("\n");
+  const threshold = page.getByLabel("Peptide count >", {exact:true});
+  await expect(page.getByLabel("DNA count >", {exact:true})).toBeDisabled();
+  await expect(button("Prepare filtered DNA")).toBeDisabled();
+  await expect(button("Prepare filtered DNA Top 100")).toBeDisabled();
+  await threshold.fill("-1");
+  await expect(button("Prepare filtered Peptide")).toBeDisabled();
+  await threshold.fill("1");
+  await button("Prepare filtered Peptide").click();
+  const filtered = await save(page,button("Download filtered Peptide"));
+  const keep = rows.filter(s=>s.split(",").slice(1).every(v=>Number(v)>1));
+  expect(filtered.bytes.toString()).toBe([header,...keep].join("\n")+"\n");
+  const choose = (i: number) => page.getByRole("checkbox",{name:"Round_"+i,exact:true});
+  const top = button("Prepare filtered Peptide Top 100");
+  await expect(top).toBeDisabled();
+  await choose(1).check();
+  await expect(button("Download filtered Peptide")).toBeEnabled();
+  await expect(top).toBeDisabled();
+  await choose(0).check();
+  await expect(choose(2)).toBeDisabled();
+  await expect(page.getByText("Normalized ratio · Round_1 share ÷ Round_0 share")).toBeVisible();
+  await choose(0).uncheck();
+  await expect(top).toBeDisabled();
+  await expect(choose(2)).toBeEnabled();
+  await choose(0).check();
+  await threshold.fill("");
+  await expect(top).toBeDisabled();
+  await threshold.fill("1");
+  await button("Prepare filtered Peptide").click();
+  await expect(button("Download filtered Peptide")).toBeEnabled();
+  await top.click();
+  const ranked = await save(page,button("Download filtered Peptide Top 100"));
+  expect(ranked.name).toContain("Top100_ratio_Round_1_vs_Round_0_all_gt1");
+  const sorted = keep.map(r=>r.split(","))
+    .sort((x,y)=>Number(y[2])*Number(x[1])-Number(x[2])*Number(y[1]) ||
+      (x[0]! < y[0]! ? -1 : x[0]! > y[0]! ? 1 : 0)).slice(0,100);
+  expect(ranked.bytes.toString().trimEnd().split("\n").slice(1).map(s=>s.split(",").slice(1,-1))).toEqual(sorted);
+  const custom = await save(page,button("Download report"));
+  const xml = strFromU8(unzipSync(custom.bytes)["word/document.xml"]!);
+  expect(xml).toContain(filtered.name);
+  expect(xml).toContain(ranked.name);
+  expect(xml).toContain("count in Round_1");
+  expect(xml).toContain("strictly greater than 1 in every round");
+  expect((await save(page,button("Download counts"))).bytes.equals(raw.bytes)).toBe(true);
+  await choose(0).uncheck();
+  await expect(button("Download filtered Peptide Top 100")).toHaveCount(0);
+  await expect(button("Download filtered Peptide")).toBeEnabled();
+  await threshold.fill("2");
+  await expect(button("Download filtered Peptide")).toHaveCount(0);
+  await page.reload();
+  await button("Resume and verify").click();
+  await threshold.fill("1");
+  await button("Prepare filtered Peptide").click();
+  expect((await save(page,button("Download filtered Peptide"))).bytes.equals(filtered.bytes)).toBe(true);
 });

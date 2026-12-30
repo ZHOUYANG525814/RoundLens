@@ -20,7 +20,7 @@ export const cdnaDisplayTool: Tool = {
   name: "RoundLens",
   shortName: "Next-generation sequencing (NGS)",
   description:
-    "Count peptides from FASTQ files and download one CSV with counts for each round.",
+    "Count peptides across rounds and optionally save DNA counts with peptide labels.",
   icon: Dna,
   steps: [
     { id: "inputs", label: "Inputs", blurb: "Rounds and read files", Component: SourcesStep },

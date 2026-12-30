@@ -11,7 +11,7 @@ export const tools: ReadonlyArray<ToolRegistration> = [
     name: "RoundLens",
     shortName: "Next-generation sequencing (NGS)",
     description:
-      "Count peptides from FASTQ files and download one CSV with counts for each round.",
+      "Count peptides across rounds and optionally save DNA counts with peptide labels.",
     icon: Dna,
     load: () => import("./cdna-display").then((module) => module.cdnaDisplayTool),
   },

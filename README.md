@@ -155,7 +155,7 @@ Open a [GitHub issue][issues] with the revision, operating system, browser versi
 Copyright © 2026 Zhouyang Zhou. Released under the [MIT License][license].
 
 [app]: https://roundlens-web.vercel.app/
-[benchmark]: https://cdna-display-analyzer-a1456pd0d-zhou-s-projects8.vercel.app/
+[benchmark]: https://roundlens-benchmark.vercel.app/
 [issues]: https://github.com/ZHOUYANG525814/RoundLens/issues
 [device]: https://github.com/ZHOUYANG525814/RoundLens/blob/b9e6a4433e34a61df4dd3ca8f89d768b04ded306/apps/web/src/App.tsx#L166-L179
 [demo]: https://github.com/ZHOUYANG525814/RoundLens/blob/b9e6a4433e34a61df4dd3ca8f89d768b04ded306/apps/web/e2e/count-results.spec.ts#L234-L278

@@ -1,8 +1,10 @@
 # RoundLens
 
-[DNA counts, filters and Top 100](#choosing-files-in-the-user-edition) · [Frozen NGS benchmark source](https://github.com/ZHOUYANG525814/RoundLens/tree/b9e6a4433e34a61df4dd3ca8f89d768b04ded306)
+**[Open RoundLens][app]** for the maintained version, including [DNA counts, filters and Top 100](#choosing-files-in-the-user-edition).
 
-[Open RoundLens][app] · [Example](#worked-example) · [Performance](#performance) · [Methods and citation](#methods-and-citation) · [Source guide](#source-guide) · [Report an issue][issues]
+**[Open the frozen benchmark version][benchmark]** to use the NGS application tested in the study. [View the source at `b9e6a44`][revision].
+
+[Example](#worked-example) · [Performance](#performance) · [Methods and citation](#methods-and-citation) · [Source guide](#source-guide) · [Report an issue][issues]
 
 RoundLens counts peptides across sequencing rounds and reports quality control metrics in a desktop browser. It reads local FASTQ and FASTQ.gz files on your computer without uploading them to a RoundLens server. Google Drive is optional.
 
@@ -29,7 +31,7 @@ Select **Save DNA counts alongside peptide counts** on Analyze to see the same 4
 
 ## Performance
 
-The optional DNA output and filtered exports are outside the scope of the frozen benchmark. A local Chrome benchmark of [`b9e6a44`][revision] covered seven synthetic NGS datasets, with three runs per dataset. The largest contained **100 million distinct peptide identifiers** across four rounds. The median time to a complete CSV at that scale was **77 min 44 s**.
+The optional DNA output and filtered exports are outside the scope of the frozen benchmark. In a separate Chrome benchmark, we timed the NGS worker in [`b9e6a44`][revision] on seven synthetic datasets, with three runs per dataset. The largest contained **100 million distinct peptide identifiers** across four rounds. At that scale, the worker produced the complete CSV in a median of **77 min 44 s**.
 
 | Distinct identifiers across rounds | Uncompressed input | Median (s) | Min–max (s) |
 | ---: | ---: | ---: | ---: |
@@ -153,6 +155,7 @@ Open a [GitHub issue][issues] with the revision, operating system, browser versi
 Copyright © 2026 Zhouyang Zhou. Released under the [MIT License][license].
 
 [app]: https://roundlens-web.vercel.app/
+[benchmark]: https://cdna-display-analyzer-a1456pd0d-zhou-s-projects8.vercel.app/
 [issues]: https://github.com/ZHOUYANG525814/RoundLens/issues
 [device]: https://github.com/ZHOUYANG525814/RoundLens/blob/b9e6a4433e34a61df4dd3ca8f89d768b04ded306/apps/web/src/App.tsx#L166-L179
 [demo]: https://github.com/ZHOUYANG525814/RoundLens/blob/b9e6a4433e34a61df4dd3ca8f89d768b04ded306/apps/web/e2e/count-results.spec.ts#L234-L278

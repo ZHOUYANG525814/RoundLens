@@ -1,0 +1,10 @@
+cff-version: 1.2.0
+message: "Cite RoundLens as software and include the Git commit recorded in your run report. See the README for the frozen benchmark citation."
+type: software
+title: RoundLens
+authors:
+  - family-names: Zhou
+    given-names: Zhouyang
+repository-code: https://github.com/ZHOUYANG525814/RoundLens
+url: https://roundlens-web.vercel.app/
+license: MIT
